@@ -1,4 +1,4 @@
-const CACHE_NAME = 'summer-editor-v1.2';
+const CACHE_NAME = 'summer-editor-v1.3';
 
 // 캐시할 핵심 파일 목록
 const CORE_ASSETS = [
