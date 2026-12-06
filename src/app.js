@@ -1965,7 +1965,17 @@
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ text: doc.content || '' })
                     });
-                    const data = await res.json();
+                    let data = {};
+                    try {
+                        data = await res.json();
+                    } catch (jsonErr) {
+                        data = {};
+                    }
+                    if (!res.ok) {
+                        showToast(data.error || '맞춤법 검사 서버에서 오류가 발생했습니다.', 'error');
+                        setIsSpellChecking(false);
+                        return;
+                    }
                     if (!data.errors || data.errors.length === 0) {
                         showToast(data.warning || '맞춤법 오류가 없습니다! 완벽합니다. ✨', data.warning ? 'error' : 'success');
                         setIsSpellChecking(false);
