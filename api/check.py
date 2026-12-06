@@ -7,6 +7,18 @@ import requests
 import time
 import html as html_lib
 from http.server import BaseHTTPRequestHandler
+from urllib.parse import urlparse
+
+# 남용 방지 정책
+MAX_BODY_BYTES = 512 * 1024         # 요청 본문 최대 512KB
+MAX_TEXT_LENGTH = 50000             # 맞춤법 검사 텍스트 최대 50,000자
+RATE_LIMIT_PER_MINUTE = int(os.environ.get("SPELLCHECK_RATE_LIMIT", "60"))
+ALLOWED_ORIGINS = {
+    origin.strip()
+    for origin in os.environ.get("SPELLCHECK_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+}
+_rate_log = {}
 
 _session = requests.Session()
 _passport_key = None
@@ -114,36 +126,115 @@ def split_text_clean(text, max_len=300):
     return chunks
 
 class handler(BaseHTTPRequestHandler):
+    def _cors_origin(self):
+        origin = self.headers.get('Origin')
+        if not origin:
+            return None
+        if origin in ALLOWED_ORIGINS:
+            return origin
+        host = self.headers.get('Host', '')
+        try:
+            if host and urlparse(origin).netloc == host:
+                return origin
+        except Exception:
+            pass
+        return False
+
+    def _send_json(self, status, payload, origin=None):
+        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        if origin:
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _client_key(self):
+        forwarded = self.headers.get('X-Forwarded-For', '')
+        if forwarded:
+            return forwarded.split(',')[0].strip()
+        return self.client_address[0] if self.client_address else 'unknown'
+
+    def _is_rate_limited(self):
+        now = time.time()
+        key = self._client_key()
+        entries = _rate_log.setdefault(key, [])
+        entries[:] = [t for t in entries if now - t < 60]
+        if len(entries) >= RATE_LIMIT_PER_MINUTE:
+            return True
+        entries.append(now)
+        if len(_rate_log) > 5000:
+            for k in [k for k, v in _rate_log.items() if not v or now - v[-1] >= 60]:
+                _rate_log.pop(k, None)
+            if len(_rate_log) > 5000:
+                _rate_log.clear()
+        return False
+
     def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        origin = self._cors_origin()
+        if origin is False:
+            self.send_response(403)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        self.send_response(204)
+        if origin:
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
+        self.send_header('Access-Control-Allow-Methods', 'POST, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.send_header('Access-Control-Max-Age', '600')
+        self.send_header('Content-Length', '0')
         self.end_headers()
 
-    def _send_cors_headers(self):
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
-
     def do_POST(self):
-        try:
-            content_length = int(self.headers.get('Content-Length', 0))
-            post_data = self.rfile.read(content_length)
-            data = json.loads(post_data.decode('utf-8')) if post_data else {}
-            text = data.get("text", "")
+        origin = self._cors_origin()
+        if origin is False:
+            self._send_json(403, {"error": "허용되지 않은 요청입니다."}, None)
+            return
 
-            if not text or not text.strip():
-                self.send_response(200)
-                self.send_header('Content-type', 'application/json; charset=utf-8')
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(json.dumps({
+        try:
+            try:
+                content_length = int(self.headers.get('Content-Length', 0) or 0)
+            except (TypeError, ValueError):
+                content_length = 0
+
+            if content_length > MAX_BODY_BYTES:
+                self._send_json(413, {"error": "요청 본문이 너무 큽니다."}, origin)
+                return
+
+            post_data = self.rfile.read(content_length) if content_length > 0 else b''
+            try:
+                data = json.loads(post_data.decode('utf-8')) if post_data else {}
+            except (ValueError, UnicodeDecodeError):
+                self._send_json(400, {"error": "잘못된 요청 형식입니다."}, origin)
+                return
+
+            if not isinstance(data, dict):
+                self._send_json(400, {"error": "잘못된 요청 형식입니다."}, origin)
+                return
+
+            text = data.get("text", "")
+            if not isinstance(text, str):
+                self._send_json(400, {"error": "text는 문자열이어야 합니다."}, origin)
+                return
+            if len(text) > MAX_TEXT_LENGTH:
+                self._send_json(413, {"error": f"텍스트는 {MAX_TEXT_LENGTH}자까지 검사할 수 있습니다."}, origin)
+                return
+            if self._is_rate_limited():
+                self._send_json(429, {"error": "요청이 너무 많습니다. 잠시 후 다시 시도해주세요."}, origin)
+                return
+
+            if not text.strip():
+                self._send_json(200, {
                     "result": True,
                     "original": "",
                     "tokens": [],
                     "errors": []
-                }, ensure_ascii=False).encode('utf-8'))
+                }, origin)
                 return
 
             pkey = get_passport_key()
@@ -227,20 +318,13 @@ class handler(BaseHTTPRequestHandler):
                             "type": None
                         })
 
-            self.send_response(200)
-            self.send_header('Content-type', 'application/json; charset=utf-8')
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(json.dumps({
+            self._send_json(200, {
                 "result": True,
                 "original": text,
                 "tokens": final_tokens,
                 "errors": all_errors
-            }, ensure_ascii=False).encode('utf-8'))
+            }, origin)
 
         except Exception as e:
-            self.send_response(500)
-            self.send_header('Content-type', 'application/json; charset=utf-8')
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+            print(f"Spellcheck API error: {e}", file=sys.stderr)
+            self._send_json(500, {"error": "맞춤법 검사 중 오류가 발생했습니다."}, origin)
