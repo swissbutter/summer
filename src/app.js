@@ -160,6 +160,66 @@
             </motion.div>
         ));
 
+        // Google 로그인 세션 만료 안내 모달
+        const ReauthModal = ({ isBusy, onReauth, onLater, onExpire, expiresIn = 600 }) => {
+            const [remaining, setRemaining] = useState(expiresIn);
+            const onExpireRef = useRef(onExpire);
+            const firedRef = useRef(false);
+            onExpireRef.current = onExpire;
+
+            useEffect(() => {
+                if (remaining <= 0) {
+                    if (!firedRef.current) {
+                        firedRef.current = true;
+                        if (onExpireRef.current) onExpireRef.current();
+                    }
+                    return;
+                }
+                const timer = setTimeout(() => setRemaining(prev => prev - 1), 1000);
+                return () => clearTimeout(timer);
+            }, [remaining]);
+
+            const mm = String(Math.floor(remaining / 60)).padStart(2, '0');
+            const ss = String(remaining % 60).padStart(2, '0');
+
+            return (
+                <div className="fixed inset-0 z-[9998] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
+                    <motion.div
+                        initial={{ opacity: 0, y: 16, scale: 0.97 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        transition={{ duration: 0.2 }}
+                        className="w-full max-w-sm bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-zinc-800 p-6"
+                    >
+                        <div className="text-3xl mb-3">🔐</div>
+                        <h3 className="text-lg font-black text-slate-800 dark:text-zinc-100">Google 로그인이 만료되었습니다</h3>
+                        <p className="mt-2 text-sm text-slate-500 dark:text-zinc-400 leading-relaxed">
+                            드라이브 백업을 계속하려면 다시 로그인해주세요.<br />
+                            작성 중인 원고는 이 기기에 안전하게 저장되어 있습니다.
+                        </p>
+                        <div className="mt-3 text-xs font-bold text-amber-600 dark:text-amber-400">
+                            {mm}:{ss} 후 자동 로그아웃됩니다.
+                        </div>
+                        <div className="mt-5 flex gap-2">
+                            <button
+                                onClick={onReauth}
+                                disabled={isBusy}
+                                className="flex-1 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-bold rounded-[4px] transition-colors"
+                            >
+                                {isBusy ? '로그인 중...' : '다시 로그인'}
+                            </button>
+                            <button
+                                onClick={onLater}
+                                disabled={isBusy}
+                                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-600 dark:text-zinc-300 text-sm font-bold rounded-[4px] transition-colors"
+                            >
+                                나중에
+                            </button>
+                        </div>
+                    </motion.div>
+                </div>
+            );
+        };
+
         // PomodoroTimer
         const PomodoroTimer = ({
             minutes, setMinutes,
@@ -6817,6 +6877,11 @@
             const [cloudImportData, setCloudImportData] = useState(null);
             const [isDirty, setIsDirty] = useState(false);
             const [isLoaded, setIsLoaded] = useState(false);
+            const [authNotice, setAuthNotice] = useState(null);
+            const [isReauthing, setIsReauthing] = useState(false);
+            const authRetryRef = useRef(null);
+            const cloudUploadRef = useRef(null);
+            const cloudDownloadRef = useRef(null);
             const [currentBookId, setCurrentBookId] = useState(null);
             const [toast, setToast] = useState(null);
             const [isDarkMode, setIsDarkMode] = useState(() => localStorage.getItem('theme') === 'dark');
@@ -6894,6 +6959,37 @@
                     tryAutoLogin();
                 }
             }, []);
+
+            // Google 토큰 만료 감지 → 재로그인 안내
+            useEffect(() => {
+                const handleAuthExpired = () => {
+                    if (!user || user.isGuest) return;
+                    setAuthNotice(prev => prev || { reason: 'expired' });
+                };
+                window.addEventListener('sagak:auth-expired', handleAuthExpired);
+                return () => window.removeEventListener('sagak:auth-expired', handleAuthExpired);
+            }, [user]);
+
+            // 로그인 상태에서 토큰 만료 예약 (장시간 탭을 열어둔 경우 대비)
+            useEffect(() => {
+                if (!user || user.isGuest) return;
+                window.GoogleDriveAPI.scheduleRefresh();
+            }, [user]);
+
+            // 탭 복귀/포커스 시 만료된 토큰을 조용히 갱신 시도, 실패하면 재로그인 안내
+            useEffect(() => {
+                if (!user || user.isGuest) return;
+                const handleWakeUp = () => {
+                    if (document.visibilityState !== 'visible') return;
+                    window.GoogleDriveAPI.refreshIfNeeded();
+                };
+                document.addEventListener('visibilitychange', handleWakeUp);
+                window.addEventListener('focus', handleWakeUp);
+                return () => {
+                    document.removeEventListener('visibilitychange', handleWakeUp);
+                    window.removeEventListener('focus', handleWakeUp);
+                };
+            }, [user]);
 
             // 로컬 자동 저장 (디바운스 처리)
             useEffect(() => {
@@ -7011,6 +7107,7 @@
                     }
                     localStorage.removeItem('sagak_guest');
                     setUser(userInfo);
+                    setAuthNotice(null);
                     localStorage.setItem('sagak_google_user', JSON.stringify(userInfo));
                     sessionStorage.removeItem('sagak_login_pending');
                     showToast('Google 계정에 연결되었습니다.');
@@ -7061,6 +7158,9 @@
             const handleLogout = useCallback(() => {
                 window.GoogleDriveAPI.revoke();
                 setUser(null);
+                setAuthNotice(null);
+                setIsReauthing(false);
+                authRetryRef.current = null;
                 localStorage.removeItem('sagak_google_user');
                 localStorage.removeItem('sagak_guest');
                 try {
@@ -7069,6 +7169,37 @@
                 } catch (e) {}
                 showToast('로그아웃되었습니다.');
             }, [showToast]);
+
+            // 세션 만료 후 사용자가 직접 다시 로그인할 때 (팝업이 사용자 클릭 안에서 열림)
+            const handleReauth = useCallback(async () => {
+                if (isReauthing) return;
+                setIsReauthing(true);
+                try {
+                    const token = await window.GoogleDriveAPI.requestAccessToken(true);
+                    let userInfo = user || { name: 'Google 계정', email: '', picture: '' };
+                    try {
+                        const profile = await window.GoogleDriveAPI.fetchProfile(token);
+                        userInfo = { name: profile.name || 'Google 계정', email: profile.email || '', picture: profile.picture || '' };
+                    } catch (profileErr) {
+                        console.warn('프로필 정보를 가져오지 못했습니다.', profileErr);
+                    }
+                    localStorage.removeItem('sagak_guest');
+                    setUser(userInfo);
+                    localStorage.setItem('sagak_google_user', JSON.stringify(userInfo));
+                    setAuthNotice(null);
+                    showToast('다시 로그인되었습니다.');
+
+                    // 만료 직전에 실패했던 작업이 있으면 이어서 재시도
+                    const retry = authRetryRef.current;
+                    authRetryRef.current = null;
+                    if (retry) setTimeout(() => retry(), 300);
+                } catch (e) {
+                    console.error(e);
+                    showToast(e.message || '다시 로그인하지 못했습니다.', 'error');
+                } finally {
+                    setIsReauthing(false);
+                }
+            }, [isReauthing, user, showToast]);
 
             const handleCloudUpload = useCallback(async () => {
                 if (!user) { showToast('먼저 Google 계정에 연결해주세요.', 'error'); return; }
@@ -7091,12 +7222,22 @@
                         }
                     };
                     await window.GoogleDriveAPI.uploadJson(token, DRIVE_BACKUP_FILENAME, payload, existing[0] && existing[0].id);
+                    setAuthNotice(null);
                     showToast('Google 드라이브에 백업되었습니다.');
                 } catch (e) {
                     console.error(e);
+                    if (window.GoogleDriveAPI.isAuthError(e)) {
+                        authRetryRef.current = () => { if (cloudUploadRef.current) cloudUploadRef.current(); };
+                        setAuthNotice({ reason: 'upload' });
+                        showToast('Google 로그인 세션이 만료되었습니다. 다시 로그인해주세요.', 'error');
+                        return;
+                    }
                     showToast(e.message || '드라이브 백업에 실패했습니다.', 'error');
                 }
             }, [user, books, showToast, nickname, isDarkMode, fontMode, focusPosition, defaultTargetCount, editorWidth, editorFontSize, showDocWordCount, enableHistory, cloudAutoSaveInterval]);
+
+            // 재로그인 후 이어서 실행할 수 있도록 최신 핸들러 참조 유지
+            useEffect(() => { cloudUploadRef.current = handleCloudUpload; }, [handleCloudUpload]);
 
             const handleCloudDownload = useCallback(async () => {
                 if (!user) { showToast('먼저 Google 계정에 연결해주세요.', 'error'); return null; }
@@ -7123,10 +7264,18 @@
                     return bookData;
                 } catch (e) {
                     console.error(e);
+                    if (window.GoogleDriveAPI.isAuthError(e)) {
+                        authRetryRef.current = () => { if (cloudDownloadRef.current) cloudDownloadRef.current(); };
+                        setAuthNotice({ reason: 'download' });
+                        showToast('Google 로그인 세션이 만료되었습니다. 다시 로그인해주세요.', 'error');
+                        return null;
+                    }
                     showToast(e.message || '드라이브에서 불러오지 못했습니다.', 'error');
                     return null;
                 }
             }, [user, showToast, setIsDarkMode, setFontMode]);
+
+            useEffect(() => { cloudDownloadRef.current = handleCloudDownload; }, [handleCloudDownload]);
 
             const handleUpdateBook = useCallback((updatedBook) => {
                 setBooks(prev => prev.map(b => b.id === updatedBook.id ? updatedBook : b));
@@ -7141,6 +7290,21 @@
             return (
                 <div className={`w-full font-pretendard antialiased text-slate-800 flex flex-col ${isDarkMode ? 'dark' : ''} ${fontMode}`} style={{ height: '100%' }}>
                     <AnimatePresence> {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />} </AnimatePresence>
+                    <AnimatePresence>
+                        {authNotice && user && !user.isGuest && (
+                            <ReauthModal
+                                isBusy={isReauthing}
+                                onReauth={handleReauth}
+                                onLater={() => setAuthNotice(null)}
+                                onExpire={() => {
+                                    authRetryRef.current = null;
+                                    setAuthNotice(null);
+                                    handleLogout();
+                                    showToast('로그인 세션이 만료되어 자동 로그아웃되었습니다.', 'error');
+                                }}
+                            />
+                        )}
+                    </AnimatePresence>
                     {!user ? (
                         <Landing onLogin={handleLogin} onGuestEnter={handleGuestEnter} />
                     ) : view === 'library' ? (
