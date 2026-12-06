@@ -18,6 +18,10 @@ _last_key_time = 0
 
 BASE_URL = "https://m.search.naver.com/p/csearch/ocontent/util/SpellerProxy"
 
+# 남용 방지 정책 (api/check.py와 동일)
+MAX_BODY_BYTES = 512 * 1024
+MAX_TEXT_LENGTH = 50000
+
 def get_passport_key():
     global _passport_key, _last_key_time
     if _passport_key and (time.time() - _last_key_time < 1800):
@@ -129,8 +133,28 @@ def server_static(filepath):
 def check_spelling():
     response.content_type = "application/json; charset=utf-8"
     try:
+        try:
+            content_length = int(request.environ.get("CONTENT_LENGTH") or 0)
+        except (TypeError, ValueError):
+            content_length = 0
+
+        if content_length > MAX_BODY_BYTES:
+            response.status = 413
+            return json.dumps({"error": "요청 본문이 너무 큽니다."}, ensure_ascii=False)
+
         data = request.json or {}
+        if not isinstance(data, dict):
+            response.status = 400
+            return json.dumps({"error": "잘못된 요청 형식입니다."}, ensure_ascii=False)
+
         text = data.get("text", "")
+        if not isinstance(text, str):
+            response.status = 400
+            return json.dumps({"error": "text는 문자열이어야 합니다."}, ensure_ascii=False)
+        if len(text) > MAX_TEXT_LENGTH:
+            response.status = 413
+            return json.dumps({"error": f"텍스트는 {MAX_TEXT_LENGTH}자까지 검사할 수 있습니다."}, ensure_ascii=False)
+
         if not text or not text.strip():
             return json.dumps({
                 "result": True,
@@ -230,8 +254,9 @@ def check_spelling():
         }, ensure_ascii=False)
 
     except Exception as e:
+        print(f"Spellcheck API error: {e}", file=sys.stderr)
         response.status = 500
-        return json.dumps({"error": str(e)})
+        return json.dumps({"error": "맞춤법 검사 중 오류가 발생했습니다."}, ensure_ascii=False)
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))

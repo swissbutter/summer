@@ -1,4 +1,19 @@
-const CACHE_NAME = 'summer-editor-v1.3';
+const CACHE_NAME = 'summer-editor-v1.4';
+
+// 캐시 가능한 외부 정적 리소스 호스트만 허용한다.
+// Google API(googleapis.com)나 인증(accounts.google.com) 응답은 절대 캐시하지 않는다.
+const CACHEABLE_HOSTS = new Set([
+    'unpkg.com',
+    'cdn.jsdelivr.net',
+    'cdn.tailwindcss.com',
+    'fonts.googleapis.com',
+    'fonts.gstatic.com',
+    'hangeul.pstatic.net',
+    'lh3.googleusercontent.com',
+    'lh4.googleusercontent.com',
+    'lh5.googleusercontent.com',
+    'lh6.googleusercontent.com',
+]);
 
 // 캐시할 핵심 파일 목록
 const CORE_ASSETS = [
@@ -44,8 +59,23 @@ self.addEventListener('fetch', (e) => {
     // GET 요청만 캐싱
     if (e.request.method !== 'GET') return;
 
-    // 외부 CDN 리소스 (React, Tailwind, Dagre, CryptoJS, Fonts 등)
-    if (!url.startsWith(self.location.origin)) {
+    let requestUrl;
+    try {
+        requestUrl = new URL(url);
+    } catch (err) {
+        return;
+    }
+
+    // API 응답은 캐시하지 않는다 (원고/사용자 데이터 보호)
+    if (requestUrl.pathname.startsWith('/api/')) return;
+
+    // 인증 헤더가 포함된 요청(Drive API 등)은 서비스 워커가 가로채지 않는다.
+    if (e.request.headers.get('Authorization')) return;
+
+    // 외부 CDN 정적 리소스만 캐싱 (Stale-While-Revalidate)
+    if (requestUrl.origin !== self.location.origin) {
+        if (!CACHEABLE_HOSTS.has(requestUrl.hostname)) return;
+
         e.respondWith(
             caches.match(e.request).then((cached) => {
                 const networkFetch = fetch(e.request).then((response) => {
@@ -56,7 +86,6 @@ self.addEventListener('fetch', (e) => {
                     return response;
                 }).catch(() => cached);
 
-                // 이미 캐시에 있으면 즉시 반환(0초 로딩) + 백그라운드 갱신 (Stale-While-Revalidate)
                 return cached || networkFetch;
             })
         );
