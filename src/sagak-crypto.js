@@ -4,58 +4,38 @@ window.SagakCrypto = {
             _IV_BYTES: 12,
 
             async encrypt(plainText, password) {
-                if (window.crypto && window.crypto.subtle) {
-                    try {
-                        const enc = new TextEncoder();
-                        const salt = window.crypto.getRandomValues(new Uint8Array(this._SALT_BYTES));
-                        const iv = window.crypto.getRandomValues(new Uint8Array(this._IV_BYTES));
+                if (!window.crypto?.subtle) throw new Error('Web Crypto is unavailable');
+                const enc = new TextEncoder();
+                const salt = window.crypto.getRandomValues(new Uint8Array(this._SALT_BYTES));
+                const iv = window.crypto.getRandomValues(new Uint8Array(this._IV_BYTES));
 
-                        const keyMaterial = await window.crypto.subtle.importKey(
-                            "raw", enc.encode(password), "PBKDF2", false, ["deriveKey"]
-                        );
-                        const key = await window.crypto.subtle.deriveKey(
-                            { name: "PBKDF2", salt, iterations: this._PBKDF2_ITERATIONS, hash: "SHA-256" },
-                            keyMaterial,
-                            { name: "AES-GCM", length: 256 },
-                            false, ["encrypt"]
-                        );
+                const keyMaterial = await window.crypto.subtle.importKey(
+                    "raw", enc.encode(password), "PBKDF2", false, ["deriveKey"]
+                );
+                const key = await window.crypto.subtle.deriveKey(
+                    { name: "PBKDF2", salt, iterations: this._PBKDF2_ITERATIONS, hash: "SHA-256" },
+                    keyMaterial,
+                    { name: "AES-GCM", length: 256 },
+                    false, ["encrypt"]
+                );
 
-                        const ciphertext = await window.crypto.subtle.encrypt(
-                            { name: "AES-GCM", iv }, key, enc.encode(plainText)
-                        );
+                const ciphertext = await window.crypto.subtle.encrypt(
+                    { name: "AES-GCM", iv }, key, enc.encode(plainText)
+                );
 
-                        const magic = new Uint8Array([83, 71, 75, 50]); // 'SGK2'
-                        const combined = new Uint8Array(magic.length + salt.length + iv.length + ciphertext.byteLength);
-                        combined.set(magic, 0);
-                        combined.set(salt, magic.length);
-                        combined.set(iv, magic.length + salt.length);
-                        combined.set(new Uint8Array(ciphertext), magic.length + salt.length + iv.length);
+                const magic = new Uint8Array([83, 71, 75, 50]); // 'SGK2'
+                const combined = new Uint8Array(magic.length + salt.length + iv.length + ciphertext.byteLength);
+                combined.set(magic, 0);
+                combined.set(salt, magic.length);
+                combined.set(iv, magic.length + salt.length);
+                combined.set(new Uint8Array(ciphertext), magic.length + salt.length + iv.length);
 
-                        let binary = '';
-                        const len = combined.byteLength;
-                        for (let i = 0; i < len; i++) {
-                            binary += String.fromCharCode(combined[i]);
-                        }
-                        return btoa(binary);
-                    } catch (e) {
-                        console.warn('Web Crypto API encrypt failed, falling back to CryptoJS:', e);
-                    }
+                let binary = '';
+                const len = combined.byteLength;
+                for (let i = 0; i < len; i++) {
+                    binary += String.fromCharCode(combined[i]);
                 }
-
-                const salt = CryptoJS.lib.WordArray.random(this._SALT_BYTES);
-                const iv = CryptoJS.lib.WordArray.random(16);
-                const key = CryptoJS.PBKDF2(password, salt, {
-                    keySize: 256 / 32,
-                    iterations: this._PBKDF2_ITERATIONS,
-                    hasher: CryptoJS.algo.SHA256
-                });
-                const encrypted = CryptoJS.AES.encrypt(plainText, key, {
-                    iv,
-                    mode: CryptoJS.mode.CBC,
-                    padding: CryptoJS.pad.Pkcs7
-                });
-                const combined = salt.clone().concat(iv).concat(encrypted.ciphertext);
-                return CryptoJS.enc.Base64.stringify(combined);
+                return btoa(binary);
             },
 
             async decrypt(payloadBase64, password) {
@@ -67,7 +47,8 @@ window.SagakCrypto = {
                     for (let i = 0; i < binaryStr.length; i++) {
                         bytes[i] = binaryStr.charCodeAt(i);
                     }
-                    if (bytes.length > 32 && bytes[0] === 83 && bytes[1] === 71 && bytes[2] === 75 && bytes[3] === 50) {
+                    if (bytes[0] === 83 && bytes[1] === 71 && bytes[2] === 75 && bytes[3] === 50) {
+                        if (bytes.length < 48) return '';
                         const salt = bytes.subarray(4, 20);
                         const iv = bytes.subarray(20, 32);
                         const ciphertext = bytes.subarray(32);
@@ -88,7 +69,9 @@ window.SagakCrypto = {
                         );
                         return new TextDecoder().decode(decryptedBuffer);
                     }
-                } catch (e) { /* Web Crypto decrypt failed or legacy format */ }
+                } catch (e) {
+                    if (this._isGcmFormat(payloadBase64)) return '';
+                }
 
                 try {
                     const combined = CryptoJS.enc.Base64.parse(payloadBase64);
@@ -116,7 +99,16 @@ window.SagakCrypto = {
                 }
             },
 
+            _isGcmFormat(payload) {
+                try {
+                    return atob(payload.trim().slice(0, 8)).startsWith('SGK2');
+                } catch (e) {
+                    return false;
+                }
+            },
+
             async decryptCompat(payload, password) {
+                if (this._isGcmFormat(payload)) return this.decrypt(payload, password);
                 try {
                     const text = await this.decrypt(payload, password);
                     if (text) return text;

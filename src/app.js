@@ -50,39 +50,54 @@
                 return null;
             }
 
+            const isRecord = value => value && typeof value === 'object' && !Array.isArray(value);
+            const normalizeProjects = projects => Array.isArray(projects) ? projects.filter(isRecord).map(project => ({
+                ...project,
+                id: String(project.id || generateUUID()),
+                name: String(project.name || '새 문서'),
+                type: String(project.type || 'doc'),
+                content: String(project.content ?? ''),
+                nodes: Array.isArray(project.nodes) ? project.nodes : [],
+                edges: Array.isArray(project.edges) ? project.edges : [],
+                history: Array.isArray(project.history) ? project.history.filter(isRecord) : []
+            })) : [];
+
+            if (!booksArray.every(isRecord)) return null;
             return booksArray.map(book => ({
+                ...book,
                 id: String(book.id || generateUUID()),
                 title: String(book.title || '제목 없음'),
                 author: String(book.author || ''),
                 color: String(book.color || '#1c1917'),
                 coverImage: sanitizeUrl(book.coverImage),
-                projects: Array.isArray(book.projects) ? book.projects.map(p => ({
-                    id: String(p.id || generateUUID()),
-                    name: String(p.name || '새 문서'),
-                    type: String(p.type || 'editor'),
-                    content: String(p.content || ''),
-                    nodes: Array.isArray(p.nodes) ? p.nodes : [],
-                    edges: Array.isArray(p.edges) ? p.edges : []
-                })) : [],
+                projects: normalizeProjects(book.projects),
+                trash: normalizeProjects(book.trash),
                 activeProjectId: book.activeProjectId ? String(book.activeProjectId) : null
             }));
         };
 
-        // 불러오기(추가하기) 시 기존 책과 id가 겹치는 것을 방지하기 위해
-        // 책/프로젝트 id를 전부 새로 발급해준다. (id가 겹치면 React key 충돌로
-        // 새로 불러온 책이 기존 책과 동일하게 렌더링되는 문제가 발생함)
+        // 서재에 추가할 때 활성 문서와 휴지통 문서의 ID를 함께 갱신한다.
         const remapBookIdsForImport = (book) => {
-            const idMap = {};
-            const newProjects = (book.projects || []).map(project => {
-                const newProjectId = generateUUID();
-                idMap[project.id] = newProjectId;
-                return { ...project, id: newProjectId };
+            const idMap = new Map();
+            const remapProjects = projects => (projects || []).map(project => {
+                const id = generateUUID();
+                idMap.set(project.id, id);
+                return { ...project, id };
             });
+            const projects = remapProjects(book.projects);
+            const trash = remapProjects(book.trash);
+            const expandedProjects = Object.fromEntries(
+                Object.entries(book.expandedProjects || {})
+                    .filter(([id]) => idMap.has(id))
+                    .map(([id, expanded]) => [idMap.get(id), expanded])
+            );
             return {
                 ...book,
                 id: generateUUID(),
-                projects: newProjects,
-                activeProjectId: idMap[book.activeProjectId] || (newProjects[0] && newProjects[0].id)
+                projects,
+                trash,
+                expandedProjects,
+                activeProjectId: idMap.get(book.activeProjectId) || projects[0]?.id
             };
         };
         const IconPlus = ({ className }) => (<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M5 12h14" /><path d="M12 5v14" /></svg>);
@@ -99,8 +114,7 @@
         const IconFileText = ({ className }) => (<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /><line x1="10" y1="9" x2="8" y2="9" /></svg>);
         const IconLayout = ({ className }) => (<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><rect width="7" height="7" x="3" y="3" rx="1" /><rect width="7" height="7" x="14" y="3" rx="1" /><rect width="7" height="7" x="14" y="14" rx="1" /><rect width="7" height="7" x="3" y="14" rx="1" /><line x1="10" x2="14" y1="6.5" y2="6.5" /><line x1="10" x2="14" y1="17.5" y2="17.5" /><line x1="6.5" x2="6.5" y1="10" y2="14" /><line x1="17.5" x2="17.5" y1="10" y2="14" /></svg>);
         const IconList = ({ className }) => (<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><line x1="8" x2="21" y1="6" y2="6" /><line x1="8" x2="21" y1="12" y2="12" /><line x1="8" x2="21" y1="18" y2="18" /><line x1="3" x2="3.01" y1="6" y2="6" /><line x1="3" x2="3.01" y1="12" y2="12" /><line x1="3" x2="3.01" y1="18" y2="18" /></svg>);
-        const IconClipboard = ({ className }) => (<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><rect width="8" height="4" x="8" y="2" rx="1" ry="1" /><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" /><path d="M9 12h6" /><path d="M9 16h6" /></svg>);
-        const getBezierPath = (x1, y1, x2, y2) => { const dx = x2 - x1; const dy = y2 - y1; const curvature = 0.5; const cx1 = x1 + dx * curvature; const cy1 = y1; const cx2 = x2 - dx * curvature; const cy2 = y2; return `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`; };
+        const getBezierPath = (x1, y1, x2, y2) => { const dx = x2 - x1; const curvature = 0.5; const cx1 = x1 + dx * curvature; const cy1 = y1; const cx2 = x2 - dx * curvature; const cy2 = y2; return `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`; };
         const getEdgeTargetPos = (from, to, offset = 12) => { const x1 = from.x + CARD_W / 2; const y1 = from.y + CARD_H / 2; const x2 = to.x + CARD_W / 2; const y2 = to.y + CARD_H / 2; const dx = x2 - x1; const dy = y2 - y1; const angle = Math.atan2(dy, dx); const absCos = Math.abs(Math.cos(angle)); const absSin = Math.abs(Math.sin(angle)); let distance = (CARD_W * absSin <= CARD_H * absCos) ? (CARD_W / 2) / absCos : (CARD_H / 2) / absSin; return { x: x2 - Math.cos(angle) * (distance + offset), y: y2 - Math.sin(angle) * (distance + offset) }; };
         const getRoleBadgeStyle = (role) => { switch (role) { case '주인공': return 'bg-blue-600 dark:bg-blue-800 text-white'; case '적대자': return 'bg-red-600 dark:bg-red-800 text-white'; case '조력자': return 'bg-emerald-600 dark:bg-emerald-800 text-white'; case '조연': return 'bg-slate-500 text-white'; case '엑스트라': return 'bg-slate-300 text-slate-600'; default: return 'bg-slate-100 text-slate-500 border border-slate-200'; } };
         const getStatusBadgeStyle = (status) => { switch (status || '초고') { case '초고': return 'bg-slate-200 text-slate-600 dark:bg-zinc-700 dark:text-zinc-300'; case '수정': return 'bg-amber-100 text-amber-600 border border-amber-200 dark:bg-amber-900/30 dark:text-amber-400 dark:border-amber-800'; case '완료': return 'bg-emerald-600 text-white'; default: return 'bg-slate-200 text-slate-600 dark:bg-zinc-700 dark:text-zinc-300'; } };
@@ -417,22 +431,6 @@
                 onUpdateNode(node.id, { items: newItems });
             };
 
-            const handleDeleteTodo = (itemId) => {
-                const newItems = (node.data.items || []).filter(item => item.id !== itemId);
-                onUpdateNode(node.id, { items: newItems });
-            };
-
-            const handleAddTodo = (e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.target.value.trim()) {
-                    const newItem = {
-                        id: generateUUID(),
-                        text: e.target.value.trim(),
-                        done: false
-                    };
-                    onUpdateNode(node.id, { items: [...(node.data.items || []), newItem] });
-                    e.target.value = '';
-                }
-            };
 
             return (
                 <div onMouseDown={(e) => onMouseDown(e, node.id)} onMouseUp={(e) => onMouseUp(e, node.id)} onClick={(e) => { if (onClick && e.detail === 1) { e.stopPropagation(); onClick(e, node.id); } }} onDoubleClick={() => onDoubleClick(node.id)} style={{ zIndex: isTop ? 50 : (isGroup ? 5 : 10), width: CARD_W, height: isTodo ? 'auto' : CARD_H, minHeight: isTodo ? CARD_H : 'auto', transform: `translate(${node.x}px, ${node.y}px)`, position: 'absolute', top: 0, left: 0, transition: isDragging ? 'none' : 'transform 0.15s ease-out, box-shadow 0.2s', ...(isGroup && node.data.color ? { borderColor: node.data.color } : {}) }} className={`flex flex-col cursor-grab active:cursor-grabbing shadow-lg hover:shadow-xl group relative ${styleClass} ${isSelected ? `border-2 ${getSelectedBorderColor(node)}` : ''}`}>
@@ -947,109 +945,6 @@
             );
         };
 
-        // ExportModal 컴포넌트 추가
-        const ExportModal = ({ onClose, onConfirm }) => {
-            const now = new Date();
-            const defaultFilename = `sagak_studio_${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
-
-            const [filename, setFilename] = useState(defaultFilename);
-            const [exportType, setExportType] = useState('json');
-            const [password, setPassword] = useState('');
-            const [passwordConfirm, setPasswordConfirm] = useState('');
-
-            const handleSubmit = () => {
-                if (!filename.trim()) {
-                    alert("파일명을 입력해주세요.");
-                    return;
-                }
-
-                if (exportType === 'vel') {
-                    if (!password) {
-                        alert("암호를 입력해주세요.");
-                        return;
-                    }
-                    if (password !== passwordConfirm) {
-                        alert("암호가 일치하지 않습니다.");
-                        return;
-                    }
-                }
-
-                onConfirm(filename, exportType, password);
-            };
-
-            return (
-                <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={onClose}>
-                    <motion.div
-                        initial={{ opacity: 0, scale: 0.9 }}
-                        animate={{ opacity: 1, scale: 1 }}
-                        className="bg-white dark:bg-darkpanel p-8 rounded-sm shadow-2xl w-[450px] border border-slate-200 dark:border-zinc-700"
-                        onClick={e => e.stopPropagation()}
-                    >
-                        <h2 className="text-lg font-black text-slate-800 dark:text-zinc-100 mb-6">파일 저장</h2>
-                        <div className="mb-6">
-                            <label className="block text-xs font-bold text-slate-500 dark:text-zinc-400 mb-2 uppercase">파일명</label>
-                            <div className="flex gap-2">
-                                <input
-                                    autoFocus
-                                    type="text"
-                                    value={filename}
-                                    onChange={(e) => setFilename(e.target.value)}
-                                    className="flex-1 p-3 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-sm text-slate-900 dark:text-zinc-100 font-bold focus:outline-none focus:border-indigo-500 transition-colors"
-                                    placeholder="파일명 입력"
-                                />
-                                <select
-                                    value={exportType}
-                                    onChange={(e) => setExportType(e.target.value)}
-                                    className="px-4 py-3 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-sm text-slate-900 dark:text-zinc-100 font-bold focus:outline-none focus:border-indigo-500 transition-colors cursor-pointer"
-                                >
-                                    <option value="json">일반 (.json)</option>
-                                    <option value="vel">암호화 (.vel)</option>
-                                </select>
-                            </div>
-                        </div>
-                        {exportType === 'vel' && (
-                            <div className="mb-6 space-y-4">
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-500 dark:text-zinc-400 mb-2 uppercase">암호</label>
-                                    <input
-                                        type="password"
-                                        value={password}
-                                        onChange={(e) => setPassword(e.target.value)}
-                                        className="w-full p-3 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-sm text-slate-900 dark:text-zinc-100 font-bold focus:outline-none focus:border-indigo-500 transition-colors"
-                                        placeholder="암호 입력"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-500 dark:text-zinc-400 mb-2 uppercase">암호 확인</label>
-                                    <input
-                                        type="password"
-                                        value={passwordConfirm}
-                                        onChange={(e) => setPasswordConfirm(e.target.value)}
-                                        className="w-full p-3 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-sm text-slate-900 dark:text-zinc-100 font-bold focus:outline-none focus:border-indigo-500 transition-colors"
-                                        placeholder="암호 재입력"
-                                    />
-                                </div>
-                            </div>
-                        )}
-                        <div className="flex gap-2">
-                            <button
-                                onClick={onClose}
-                                className="flex-1 py-3 text-xs font-bold text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-700 rounded-sm transition-colors"
-                            >
-                                취소
-                            </button>
-                            <button
-                                onClick={handleSubmit}
-                                className="flex-1 py-3 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-sm shadow-md transition-colors dark:bg-indigo-700 dark:hover:bg-indigo-600"
-                            >
-                                저장하기
-                            </button>
-                        </div>
-                    </motion.div>
-                </div>
-            );
-        };
-
         const NameGenerator = ({ onConfirm, onClose, settings, onSettingsChange }) => {
             // 부모로부터 받은 settings가 있으면 그것을 초기값으로 사용
             const [genre, setGenre] = useState(settings?.genre || 'korean');
@@ -1164,143 +1059,6 @@
             );
         };
 
-        const ImportModal = ({ onClose, onConfirm, fileData, isEncrypted }) => {
-            const [password, setPassword] = useState('');
-            const [importMode, setImportMode] = useState('replace'); // 'replace' 또는 'append'
-            const [step, setStep] = useState(isEncrypted ? 'password' : 'mode'); // 'password' 또는 'mode'
-            const [decryptedData, setDecryptedData] = useState(null);
-
-            const handlePasswordSubmit = async () => {
-                if (!password.trim()) {
-                    alert("암호를 입력해주세요.");
-                    return;
-                }
-
-                try {
-                    const decryptedText = await window.SagakCrypto.decryptCompat(fileData, password);
-                    if (!decryptedText) throw new Error("Decryption failed");
-                    const parsed = JSON.parse(decryptedText);
-                    const validated = validateAndSanitizeImportData(parsed);
-                    if (!validated) throw new Error("유효하지 않은 데이터 구조입니다.");
-                    setDecryptedData(validated);
-                    setStep('mode');
-                } catch (error) {
-                    alert("비밀번호가 틀리거나 손상된 파일입니다.");
-                }
-            };
-
-            const handleImport = () => {
-                let dataToImport = isEncrypted ? decryptedData : JSON.parse(fileData);
-                dataToImport = validateAndSanitizeImportData(dataToImport);
-                if (!dataToImport) {
-                    alert("유효하지 않은 데이터 포맷입니다.");
-                    return;
-                }
-                onConfirm(dataToImport, importMode === 'replace');
-            };
-
-            const handleKeyDown = (e) => {
-                if (e.key === 'Enter') {
-                    if (step === 'password') {
-                        handlePasswordSubmit();
-                    } else {
-                        handleImport();
-                    }
-                }
-                if (e.key === 'Escape') onClose();
-            };
-
-            return (
-                <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={onClose}>
-                    <motion.div
-                        initial={{ opacity: 0, scale: 0.9 }}
-                        animate={{ opacity: 1, scale: 1 }}
-                        className="bg-white dark:bg-darkpanel p-8 rounded-sm shadow-2xl w-[450px] border border-slate-200 dark:border-zinc-700"
-                        onClick={e => e.stopPropagation()}
-                    >
-                        {step === 'password' ? (
-                            <>
-                                <h2 className="text-lg font-black text-slate-800 dark:text-zinc-100 mb-6">암호화된 파일</h2>
-
-                                <div className="mb-6">
-                                    <label className="block text-xs font-bold text-slate-500 dark:text-zinc-400 mb-2 uppercase">암호 입력</label>
-                                    <input
-                                        autoFocus
-                                        type="password"
-                                        value={password}
-                                        onChange={(e) => setPassword(e.target.value)}
-                                        onKeyDown={handleKeyDown}
-                                        className="w-full p-3 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-sm text-slate-900 dark:text-zinc-100 font-bold focus:outline-none focus:border-indigo-500 transition-colors"
-                                        placeholder="파일 암호를 입력하세요"
-                                    />
-                                </div>
-
-                                <div className="flex gap-2">
-                                    <button
-                                        onClick={onClose}
-                                        className="flex-1 py-3 text-xs font-bold text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-700 rounded-sm transition-colors"
-                                    >
-                                        취소
-                                    </button>
-                                    <button
-                                        onClick={handlePasswordSubmit}
-                                        className="flex-1 py-3 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-sm shadow-md transition-colors dark:bg-indigo-700 dark:hover:bg-indigo-600"
-                                    >
-                                        확인
-                                    </button>
-                                </div>
-                            </>
-                        ) : (
-                            <>
-                                <h2 className="text-lg font-black text-slate-800 dark:text-zinc-100 mb-6">파일 불러오기</h2>
-
-                                <div className="mb-6">
-                                    <label className="block text-xs font-bold text-slate-500 dark:text-zinc-400 mb-3 uppercase">불러오기 방식</label>
-                                    <div className="space-y-2">
-                                        <button
-                                            onClick={() => setImportMode('replace')}
-                                            className={`w-full p-4 rounded-sm border-2 font-bold text-sm transition-all text-left ${importMode === 'replace'
-                                                ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400'
-                                                : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-400 hover:border-slate-300'
-                                                }`}
-                                        >
-                                            <div className="font-black mb-1">덮어쓰기</div>
-                                            <div className="text-xs opacity-70">기존 서재를 삭제하고 불러온 파일로 대체합니다</div>
-                                        </button>
-                                        <button
-                                            onClick={() => setImportMode('append')}
-                                            className={`w-full p-4 rounded-sm border-2 font-bold text-sm transition-all text-left ${importMode === 'append'
-                                                ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400'
-                                                : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-400 hover:border-slate-300'
-                                                }`}
-                                        >
-                                            <div className="font-black mb-1">추가하기</div>
-                                            <div className="text-xs opacity-70">기존 서재 뒤에 불러온 파일을 추가합니다</div>
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div className="flex gap-2">
-                                    <button
-                                        onClick={onClose}
-                                        className="flex-1 py-3 text-xs font-bold text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-700 rounded-sm transition-colors"
-                                    >
-                                        취소
-                                    </button>
-                                    <button
-                                        onClick={handleImport}
-                                        className="flex-1 py-3 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-sm shadow-md transition-colors dark:bg-indigo-700 dark:hover:bg-indigo-600"
-                                    >
-                                        불러오기
-                                    </button>
-                                </div>
-                            </>
-                        )}
-                    </motion.div>
-                </div>
-            );
-        };
-
         // FilePanel - 내부 창 방식의 저장/불러오기 패널
         const FilePanel = ({ isOpen, mode, onClose, books, onExport, onFileSelect, importData, onConfirmImport }) => {
             const [filename, setFilename] = useState('sagak_backup');
@@ -1341,7 +1099,7 @@
                 }
             }, [importData]);
 
-            const handleSave = () => {
+            const handleSave = async () => {
                 if (!filename.trim()) {
                     alert("파일명을 입력해주세요.");
                     return;
@@ -1356,8 +1114,14 @@
                         return;
                     }
                 }
-                onExport(filename, exportType, password);
-                onClose();
+                try {
+                    await onExport(filename, exportType, password);
+                    onClose();
+                } catch (error) {
+                    alert(exportType === 'vel'
+                        ? '암호화 저장에 실패했습니다. HTTPS 또는 localhost에서 다시 시도해주세요.'
+                        : '파일 저장에 실패했습니다.');
+                }
             };
 
             const handleDecrypt = async () => {
@@ -1933,10 +1697,7 @@
             }, [activeProjectId, projects]);
             const [todoInput, setTodoInput] = useState('');
             const [docFilter, setDocFilter] = useState(null);
-            const [isEditingTitle, setIsEditingTitle] = useState(false);
-            const titleInputRef = useRef(null);
             const isDraggingSplitter = useRef(false);
-            const [isSplitterDragging, setIsSplitterDragging] = useState(false);
             const [splitRatio, setSplitRatio] = useState(50);
             const containerRef = useRef(null);
             const nodeDropdownRef = useRef(null);
@@ -2152,7 +1913,6 @@
 
             const scrollTargetRef = useRef(0);
             const scrollAnimRef = useRef(null);
-            const scrollLockRef = useRef(false);
             const getCaretCoordinates = (element, position) => {
                 const div = document.createElement('div');
                 const style = window.getComputedStyle(element);
@@ -2172,97 +1932,44 @@
             };
 
             const updateFocusScroll = useCallback(() => {
-                if (!isZenMode || scrollLockRef.current) return;
-
+                if (!isZenMode) return;
                 const textarea = compareMode
                     ? compareTextareaRefs.current[activeComparePane]
                     : textareaRef.current;
-
                 if (!textarea) return;
 
                 const coords = getCaretCoordinates(textarea, textarea.selectionStart);
                 const rect = textarea.getBoundingClientRect();
-                const contentOffsetTop = coords.top - rect.top - textarea.scrollTop;
-                const targetScroll = contentOffsetTop - (textarea.clientHeight * focusPosition);
+                scrollTargetRef.current = Math.max(0, Math.min(
+                    textarea.scrollHeight - textarea.clientHeight,
+                    coords.top - rect.top - textarea.scrollTop - textarea.clientHeight * focusPosition
+                ));
+                if (scrollAnimRef.current !== null) return;
 
-                const currentDiff = Math.abs(targetScroll - scrollTargetRef.current);
-                if (currentDiff > 30) {
-                    scrollTargetRef.current = targetScroll;
-                }
+                const step = () => {
+                    const target = scrollTargetRef.current;
+                    const diff = target - textarea.scrollTop;
+                    if (!textarea.isConnected || Math.abs(diff) <= 3) {
+                        scrollAnimRef.current = null;
+                        return;
+                    }
+                    const previous = textarea.scrollTop;
+                    textarea.scrollTop = previous + diff * 0.12;
+                    if (textarea.scrollTop === previous) textarea.scrollTop = target;
+                    scrollAnimRef.current = requestAnimationFrame(step);
+                };
+                scrollAnimRef.current = requestAnimationFrame(step);
             }, [isZenMode, compareMode, activeComparePane, focusPosition]);
 
-            const ensureCaretVisible = useCallback((targetEl) => {
-                if (isZenMode) {
-                    updateFocusScroll();
-                    return;
-                }
-                const textarea = (targetEl && targetEl.tagName === 'TEXTAREA')
-                    ? targetEl
-                    : (compareMode ? compareTextareaRefs.current[activeComparePane] : textareaRef.current);
-                if (!textarea) return;
-
-                const pos = textarea.selectionStart;
-                const coords = getCaretCoordinates(textarea, pos);
-                const rect = textarea.getBoundingClientRect();
-
-                const caretTopInContent = coords.top - rect.top;
-                const computedStyle = window.getComputedStyle(textarea);
-                const fontSz = parseFloat(computedStyle.fontSize) || editorFontSize || 18;
-                const lineHt = parseFloat(computedStyle.lineHeight) || (fontSz * 2.1);
-
-                const caretBottomInContent = caretTopInContent + lineHt;
-                const currentScrollTop = textarea.scrollTop;
-                const clientHeight = textarea.clientHeight;
-
-                const bottomSafetyMargin = 35;
-                const targetMinScroll = caretBottomInContent + bottomSafetyMargin - clientHeight;
-
-                if (currentScrollTop < targetMinScroll) {
-                    textarea.scrollTop = targetMinScroll;
-                } else if (caretTopInContent < currentScrollTop) {
-                    textarea.scrollTop = Math.max(0, caretTopInContent - 20);
-                }
-            }, [isZenMode, compareMode, activeComparePane, editorFontSize, updateFocusScroll]);
-
             useEffect(() => {
-                if (!isZenMode) {
-                    if (scrollAnimRef.current) cancelAnimationFrame(scrollAnimRef.current);
-                    return;
-                }
-
-                // Zen 모드 진입 시 현재 스크롤 위치로 초기화
-                const textarea = compareMode
-                    ? compareTextareaRefs.current[activeComparePane]
-                    : textareaRef.current;
-                if (textarea) {
-                    scrollTargetRef.current = textarea.scrollTop;
-                }
-
-                // 약간의 딜레이 후 목표 위치 계산
-                setTimeout(() => {
-                    updateFocusScroll();
-                }, 100);
-
-                const loop = () => {
-                    const textarea = compareMode
-                        ? compareTextareaRefs.current[activeComparePane]
-                        : textareaRef.current;
-
-                    if (textarea && !scrollLockRef.current) {
-                        const current = textarea.scrollTop;
-                        const target = scrollTargetRef.current;
-                        const diff = target - current;
-
-                        if (Math.abs(diff) > 3) {
-                            textarea.scrollTop = current + diff * 0.12;
-                        }
-                    }
-                    scrollAnimRef.current = requestAnimationFrame(loop);
+                if (!isZenMode) return;
+                const timer = setTimeout(updateFocusScroll, 100);
+                return () => {
+                    clearTimeout(timer);
+                    if (scrollAnimRef.current !== null) cancelAnimationFrame(scrollAnimRef.current);
+                    scrollAnimRef.current = null;
                 };
-
-                loop();
-                return () => cancelAnimationFrame(scrollAnimRef.current);
-            }, [isZenMode, updateFocusScroll, compareMode, activeComparePane]);
+            }, [isZenMode, updateFocusScroll]);
 
             const animateViewport = useCallback((targetPan, targetScale) => {
                 if (panAnimationRef.current) cancelAnimationFrame(panAnimationRef.current);
@@ -2295,6 +2002,8 @@
                 
                 panAnimationRef.current = requestAnimationFrame(animate);
             }, [pan, scale]);
+
+            useEffect(() => () => cancelAnimationFrame(panAnimationRef.current), []);
 
             useEffect(() => {
                 let interval = null;
@@ -2597,11 +2306,11 @@
                 }));
             }, [activeProjectId]);
 
-            const updateDocContent = (content) => { const finalContent = (!content || content.trim() === '') ? '　' : content; setProjects(prev => prev.map(p => p.id === activeProjectId ? { ...p, content: finalContent } : p)); if (!content || content.trim() === '') { requestAnimationFrame(() => { if (textareaRef.current) { textareaRef.current.setSelectionRange(1, 1); } }); } };
+            const updateDocContent = (content) => { const finalContent = (!content || (!content.trim() && !content.includes('\n'))) ? '　' : content; setProjects(prev => prev.map(p => p.id === activeProjectId ? { ...p, content: finalContent } : p)); if (finalContent !== content) { requestAnimationFrame(() => { if (textareaRef.current) { textareaRef.current.setSelectionRange(1, 1); } }); } };
 
             // 비교 모드용 문서 내용 업데이트
             const updateCompareDocContent = (docId, content) => {
-                const finalContent = (!content || content.trim() === '') ? '　' : content;
+                const finalContent = (!content || (!content.trim() && !content.includes('\n'))) ? '　' : content;
                 setProjects(prev => prev.map(p => p.id === docId ? { ...p, content: finalContent } : p));
             };
 
@@ -2618,7 +2327,6 @@
             const handleSplitterMouseDown = (e) => {
                 e.preventDefault();
                 isDraggingSplitter.current = true;
-                setIsSplitterDragging(true);
                 compareContainerRef.current = document.querySelector('.compare-container');
                 document.body.style.cursor = 'col-resize';
                 document.body.style.userSelect = 'none';
@@ -2657,8 +2365,9 @@
                     if (splitterRafId.current) {
                         cancelAnimationFrame(splitterRafId.current);
                     }
+                    splitterRafId.current = null;
+                    if (!isDraggingSplitter.current) return;
                     isDraggingSplitter.current = false;
-                    setIsSplitterDragging(false);
                     compareContainerRef.current = null;
                     document.body.style.cursor = '';
                     document.body.style.userSelect = '';
@@ -2666,13 +2375,16 @@
 
                 window.addEventListener('mousemove', handleMouseMove);
                 window.addEventListener('mouseup', handleMouseUp);
+                window.addEventListener('blur', handleMouseUp);
                 return () => {
                     window.removeEventListener('mousemove', handleMouseMove);
                     window.removeEventListener('mouseup', handleMouseUp);
+                    window.removeEventListener('blur', handleMouseUp);
+                    handleMouseUp();
                 };
             }, [compareMode]);
 
-            const [history, setHistory] = useState({ past: [], future: [] });
+            const [, setHistory] = useState([]);
             const [isPanning, setIsPanning] = useState(false);
             const [draggingNodeId, setDraggingNodeId] = useState(null);
             const [dragOffset, setDragOffset] = useState({ x: 0, y: 0, nodeIds: new Set() }); // 드래그 중 오프셋
@@ -2685,13 +2397,18 @@
 
             const lastMousePos = useRef({ x: 0, y: 0 });
             const hasConnectedRef = useRef(false);
-            const [sidebarDrag, setSidebarDrag] = useState({ active: false, nodeId: null, type: null, startIdx: null, currentIdx: null, x: 0, y: 0 });
-            const sidebarDragRef = useRef(null);
             const isMarqueeSelectingRef = useRef(false);
             const selectedNodeIdsRef = useRef(selectedNodeIds);
 
-            const saveHistory = useCallback(() => { setHistory(prev => ({ past: [...prev.past.slice(-19), { projects }], future: [] })); }, [projects]);
-            const undo = useCallback(() => { setHistory(prev => { if (prev.past.length === 0) return prev; const previous = prev.past[prev.past.length - 1]; const newPast = prev.past.slice(0, prev.past.length - 1); setProjects(previous.projects); showToast("실행 취소됨"); return { past: newPast, future: [{ projects }, ...prev.future] }; }); }, [projects, showToast]);
+            const saveHistory = useCallback(() => setHistory(prev => [...prev.slice(-19), projects]), [projects]);
+            const undo = useCallback(() => {
+                setHistory(prev => {
+                    if (prev.length === 0) return prev;
+                    setProjects(prev[prev.length - 1]);
+                    showToast("실행 취소됨");
+                    return prev.slice(0, -1);
+                });
+            }, [showToast]);
 
             useEffect(() => { selectedNodeIdsRef.current = selectedNodeIds; }, [selectedNodeIds]);
 
@@ -3007,90 +2724,6 @@
             };
 
             // 사이드바 그리드 드래그 핸들러
-            const handleSidebarDragStart = (e, node, type, idx) => {
-                e.preventDefault();
-                const rect = e.currentTarget.getBoundingClientRect();
-                setSidebarDrag({
-                    active: true,
-                    nodeId: node.id,
-                    type,
-                    startIdx: idx,
-                    currentIdx: idx,
-                    x: e.clientX,
-                    y: e.clientY,
-                    offsetX: e.clientX - rect.left,
-                    offsetY: e.clientY - rect.top,
-                    width: rect.width,
-                    height: rect.height
-                });
-                sidebarDragRef.current = node;
-            };
-
-            const handleSidebarDragMove = useCallback((e) => {
-                if (!sidebarDrag.active) return;
-                setSidebarDrag(prev => ({ ...prev, x: e.clientX, y: e.clientY }));
-
-                // 현재 마우스 위치에서 가장 가까운 드롭 타겟 찾기
-                const elements = document.querySelectorAll(`[data-sidebar-type="${sidebarDrag.type}"]`);
-                let closestIdx = sidebarDrag.startIdx;
-                let closestDist = Infinity;
-
-                elements.forEach((el, idx) => {
-                    const rect = el.getBoundingClientRect();
-                    const centerX = rect.left + rect.width / 2;
-                    const centerY = rect.top + rect.height / 2;
-                    const dist = Math.hypot(e.clientX - centerX, e.clientY - centerY);
-                    if (dist < closestDist) {
-                        closestDist = dist;
-                        closestIdx = idx;
-                    }
-                });
-
-                if (closestIdx !== sidebarDrag.currentIdx) {
-                    setSidebarDrag(prev => ({ ...prev, currentIdx: closestIdx }));
-                }
-            }, [sidebarDrag.active, sidebarDrag.type, sidebarDrag.startIdx, sidebarDrag.currentIdx]);
-
-            const handleSidebarDragEnd = useCallback(() => {
-                if (!sidebarDrag.active) return;
-
-                const { type, startIdx, currentIdx } = sidebarDrag;
-                if (startIdx !== currentIdx) {
-                    saveHistory();
-                    updateActiveProject(allNodes => {
-                        const filtered = allNodes.filter(n => n.type === type);
-                        const others = allNodes.filter(n => n.type !== type);
-
-                        // 순서 변경
-                        const newFiltered = [...filtered];
-                        const [moved] = newFiltered.splice(startIdx, 1);
-                        newFiltered.splice(currentIdx, 0, moved);
-
-                        const persons = type === '인물' ? newFiltered : others.filter(n => n.type === '인물');
-                        const events = type === '사건' ? newFiltered : others.filter(n => n.type === '사건');
-                        const memos = type === '메모' ? newFiltered : others.filter(n => n.type === '메모');
-
-                        return [...persons, ...events, ...memos];
-                    });
-                }
-
-                setSidebarDrag({ active: false, nodeId: null, type: null, startIdx: null, currentIdx: null, x: 0, y: 0 });
-                sidebarDragRef.current = null;
-            }, [sidebarDrag, saveHistory, updateActiveProject]);
-
-            useEffect(() => {
-                if (sidebarDrag.active) {
-                    window.addEventListener('mousemove', handleSidebarDragMove);
-                    window.addEventListener('mouseup', handleSidebarDragEnd);
-                    return () => {
-                        window.removeEventListener('mousemove', handleSidebarDragMove);
-                        window.removeEventListener('mouseup', handleSidebarDragEnd);
-                    };
-                }
-            }, [sidebarDrag.active, handleSidebarDragMove, handleSidebarDragEnd]);
-
-            // 1. Workspace 컴포넌트 상단(ref 선언부)에 rAF용 ref 추가
-            const rAF = useRef(null);
             const latestMousePos = useRef({ x: 0, y: 0 });
 
             const isPanningRef = useRef(isPanning);
@@ -3283,7 +2916,6 @@
                             if (edgeExists) {
                             } else {
                                 saveHistory();
-                                const fromNode = findNode(tempEdge.fromId);
                                 const edgeLabel = '';
                                 updateActiveProject(null, prev => [...prev, { id: generateUUID(), from: tempEdge.fromId, to: targetNode.id, label: edgeLabel }]);
                             }
@@ -3305,31 +2937,31 @@
                 }
             };
 
+            const applyParagraphIndent = (e, updateContent) => {
+                const { inputType, isComposing } = e.nativeEvent;
+                if (isComposing || (inputType !== 'insertLineBreak' && inputType !== 'insertParagraph')) return false;
+
+                const textarea = e.currentTarget;
+                const { value, selectionStart, scrollTop } = textarea;
+                const indent = '　';
+                const caret = selectionStart + indent.length;
+                updateContent(value.slice(0, selectionStart) + indent + value.slice(selectionStart));
+                requestAnimationFrame(() => {
+                    if (!textarea.isConnected) return;
+                    textarea.scrollTop = scrollTop;
+                    textarea.setSelectionRange(caret, caret);
+                    updateFocusScroll();
+                });
+                return true;
+            };
+
             const handleDocInput = (e) => {
+                if (applyParagraphIndent(e, updateDocContent)) return;
+
                 const inputType = e.nativeEvent.inputType;
-                let val = e.target.value;
-                let pos = e.target.selectionStart;
+                const val = e.target.value;
+                const pos = e.target.selectionStart;
                 const lastChar = val[pos - 1];
-
-                // 줄바꿈 시 자동 들여쓰기 (문단 첫줄 띄우기)
-                if (inputType === 'insertLineBreak') {
-                    const indent = '　'; // 공백으로 확실하게 들여쓰기
-                    const scrollTop = e.target.scrollTop; // 스크롤 위치 저장
-                    val = val.slice(0, pos) + indent + val.slice(pos);
-
-                    updateDocContent(val);
-                    requestAnimationFrame(() => {
-                        if (textareaRef.current) {
-                            textareaRef.current.scrollTop = scrollTop; // 스크롤 위치 복구
-                            textareaRef.current.setSelectionRange(pos + indent.length, pos + indent.length);
-                            // 엔터 입력 직후 스크롤 목표 갱신
-                            if (isZenMode) {
-                                updateFocusScroll();
-                            }
-                        }
-                    });
-                    return;
-                }
 
                 if (inputType === 'insertFromPaste') {
                     if (mention.active) {
@@ -4001,7 +3633,6 @@
                                                 ref={containerRef}
                                                 onMouseDown={(e) => {
                                                     if (activeProject?.type === 'board' && !corkboardMode) {
-                                                        if (rAF.current) { cancelAnimationFrame(rAF.current); rAF.current = null; }
                                                         lastMousePos.current = { x: e.clientX, y: e.clientY };
                                                         latestMousePos.current = { x: e.clientX, y: e.clientY };
                         
@@ -4568,7 +4199,7 @@
                                     )}
 
                                     {visibleGroupNodes.map(node => (
-                                        <GroupNode key={node.id} node={node} isSelected={selectedNodeIds.has(node.id) || selectedNodeId === node.id} isDragging={draggingNodeId && (selectedNodeIds.has(node.id) || draggingNodeId === node.id || dragOffset.nodeIds.has(node.id))} onMouseDown={(e, id) => { e.stopPropagation(); if (rAF.current) { cancelAnimationFrame(rAF.current); rAF.current = null; } lastMousePos.current = { x: e.clientX, y: e.clientY }; latestMousePos.current = { x: e.clientX, y: e.clientY }; if (e.button === 0) { if (e.shiftKey) { setSelectedNodeIds(prev => { const newSet = new Set(prev); if (newSet.has(id)) newSet.delete(id); else newSet.add(id); selectedNodeIdsRef.current = newSet; return newSet; }); return; } if (!selectedNodeIds.has(id)) { const newSet = new Set([id]); setSelectedNodeIds(newSet); selectedNodeIdsRef.current = newSet; } setDraggingNodeId(id); } }} onDoubleClick={(id) => { setSelectedNodeIds(new Set()); setSelectedNodeId(id); }} onDelete={deleteNode} onResize={resizeGroupNode} />
+                                        <GroupNode key={node.id} node={node} isSelected={selectedNodeIds.has(node.id) || selectedNodeId === node.id} isDragging={draggingNodeId && (selectedNodeIds.has(node.id) || draggingNodeId === node.id || dragOffset.nodeIds.has(node.id))} onMouseDown={(e, id) => { e.stopPropagation(); lastMousePos.current = { x: e.clientX, y: e.clientY }; latestMousePos.current = { x: e.clientX, y: e.clientY }; if (e.button === 0) { if (e.shiftKey) { setSelectedNodeIds(prev => { const newSet = new Set(prev); if (newSet.has(id)) newSet.delete(id); else newSet.add(id); selectedNodeIdsRef.current = newSet; return newSet; }); return; } if (!selectedNodeIds.has(id)) { const newSet = new Set([id]); setSelectedNodeIds(newSet); selectedNodeIdsRef.current = newSet; } setDraggingNodeId(id); } }} onDoubleClick={(id) => { setSelectedNodeIds(new Set()); setSelectedNodeId(id); }} onDelete={deleteNode} onResize={resizeGroupNode} />
                                     ))}
                                     {visibleRegularNodes.map(node => (
                                         <NodeCard
@@ -4581,7 +4212,6 @@
                                             onUpdateNode={(id, data) => updateActiveProject(prev => prev.map(n => n.id === id ? { ...n, data: { ...n.data, ...data } } : n))}
                                             onMouseDown={(e, id) => {
                                                 e.stopPropagation();
-                                                if (rAF.current) { cancelAnimationFrame(rAF.current); rAF.current = null; }
                                                 lastMousePos.current = { x: e.clientX, y: e.clientY };
                                                 latestMousePos.current = { x: e.clientX, y: e.clientY };
                                                 if (e.button === 0) {
@@ -4664,7 +4294,12 @@
                                                         className={`editor-textarea custom-scroll ${isZenMode && activeComparePane === paneIdx ? "zen-active" : ""}`}
                                                         style={{ fontSize: `${editorFontSize}px` }}
                                                         value={doc.content || ""}
-                                                        onChange={(e) => { updateCompareDocContent(doc.id, e.target.value); updateFocusScroll(); }}
+                                                        onChange={(e) => {
+                                                            const updateContent = (content) => updateCompareDocContent(doc.id, content);
+                                                            if (applyParagraphIndent(e, updateContent)) return;
+                                                            updateContent(e.target.value);
+                                                            updateFocusScroll();
+                                                        }}
                                                         onFocus={() => setActiveComparePane(paneIdx)}
                                                         onClick={() => updateFocusScroll()}
                                                         onKeyUp={() => updateFocusScroll()}
@@ -6906,7 +6541,6 @@
 
             const isInitialRender = useRef(true);
             const saveTimerRef = useRef(null);
-            const autoSaveTimerRef = useRef(null);
 
             // 로컬 데이터 로딩
             useEffect(() => {
