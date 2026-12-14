@@ -7,7 +7,7 @@ import re
 import requests
 import time
 import html as html_lib
-from bottle import Bottle, request, response, static_file, run
+from bottle import Bottle, request, response, static_file, run, abort
 
 app = Bottle()
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -39,7 +39,7 @@ def get_passport_key():
             _last_key_time = time.time()
             return _passport_key
     except Exception as e:
-        print(f"Error fetching passportKey: {e}", file=sys.stderr)
+        print(f"Error fetching passportKey: {type(e).__name__}", file=sys.stderr)
     return _passport_key or ""
 
 TYPE_MAP = {
@@ -127,11 +127,19 @@ def index():
 
 @app.route("/<filepath:path>")
 def server_static(filepath):
+    public_files = {
+        "index.html", "manifest.json", "sw.js", "icon-192.png", "icon-512.png",
+        "sagak_icon.png", "src/styles.css", "src/config.js", "src/data.js",
+        "src/google-drive.js", "src/sagak-crypto.js", "src/app.compiled.js",
+    }
+    if filepath not in public_files:
+        abort(404)
     return static_file(filepath, root=BASE_DIR)
 
 @app.route("/api/check", method="POST")
 def check_spelling():
     response.content_type = "application/json; charset=utf-8"
+    response.set_header("Cache-Control", "no-store")
     try:
         try:
             content_length = int(request.environ.get("CONTENT_LENGTH") or 0)
@@ -194,7 +202,7 @@ def check_spelling():
                         continue
                     break
                 except Exception as retry_err:
-                    print(f"[attempt {attempt+1}] Naver API error on chunk: {retry_err}", file=sys.stderr)
+                    print(f"[attempt {attempt+1}] Naver API error on chunk: {type(retry_err).__name__}", file=sys.stderr)
                     _passport_key = None
                     pkey = get_passport_key()
                     payload["passportKey"] = pkey
@@ -254,7 +262,7 @@ def check_spelling():
         }, ensure_ascii=False)
 
     except Exception as e:
-        print(f"Spellcheck API error: {e}", file=sys.stderr)
+        print(f"Spellcheck API error: {type(e).__name__}", file=sys.stderr)
         response.status = 500
         return json.dumps({"error": "맞춤법 검사 중 오류가 발생했습니다."}, ensure_ascii=False)
 

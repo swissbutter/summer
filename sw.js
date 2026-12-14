@@ -1,4 +1,4 @@
-const CACHE_NAME = 'summer-editor-v1.4';
+const CACHE_NAME = 'summer-editor-v1.5';
 
 // 캐시 가능한 외부 정적 리소스 호스트만 허용한다.
 // Google API(googleapis.com)나 인증(accounts.google.com) 응답은 절대 캐시하지 않는다.
@@ -23,11 +23,12 @@ const CORE_ASSETS = [
     './icon-192.png',
     './icon-512.png',
     './sagak_icon.png',
-    './src/styles.css',
-    './src/data.js',
-    './src/google-drive.js',
-    './src/sagak-crypto.js',
-    './src/app.compiled.js',
+    './src/config.js',
+    './src/styles.css?v=1.2.3',
+    './src/data.js?v=1.2.3',
+    './src/google-drive.js?v=1.2.3',
+    './src/sagak-crypto.js?v=1.2.4',
+    './src/app.compiled.js?v=1.2.4',
 ];
 
 // 설치: 핵심 파일 캐시
