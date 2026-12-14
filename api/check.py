@@ -43,7 +43,7 @@ def get_passport_key():
             _last_key_time = time.time()
             return _passport_key
     except Exception as e:
-        print(f"Error fetching passportKey: {e}", file=sys.stderr)
+        print(f"Error fetching passportKey: {type(e).__name__}", file=sys.stderr)
     return _passport_key or ""
 
 TYPE_MAP = {
@@ -146,6 +146,7 @@ class handler(BaseHTTPRequestHandler):
         self.send_header('Content-type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Cache-Control', 'no-store')
         if origin:
             self.send_header('Access-Control-Allow-Origin', origin)
             self.send_header('Vary', 'Origin')
@@ -268,7 +269,7 @@ class handler(BaseHTTPRequestHandler):
                             continue
                         break
                     except Exception as retry_err:
-                        print(f"[attempt {attempt+1}] Naver API error on chunk: {retry_err}", file=sys.stderr)
+                        print(f"[attempt {attempt+1}] Naver API error on chunk: {type(retry_err).__name__}", file=sys.stderr)
                         _passport_key = None
                         pkey = get_passport_key()
                         payload["passportKey"] = pkey
@@ -326,5 +327,5 @@ class handler(BaseHTTPRequestHandler):
             }, origin)
 
         except Exception as e:
-            print(f"Spellcheck API error: {e}", file=sys.stderr)
+            print(f"Spellcheck API error: {type(e).__name__}", file=sys.stderr)
             self._send_json(500, {"error": "맞춤법 검사 중 오류가 발생했습니다."}, origin)
