@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 import json
+from collections import deque
 import os
 import sys
 import re
@@ -21,6 +22,8 @@ BASE_URL = "https://m.search.naver.com/p/csearch/ocontent/util/SpellerProxy"
 # 남용 방지 정책 (api/check.py와 동일)
 MAX_BODY_BYTES = 512 * 1024
 MAX_TEXT_LENGTH = 50000
+RATE_LIMIT = int(os.environ.get("SPELLCHECK_RATE_LIMIT", "60"))
+_recent = deque()
 
 def get_passport_key():
     global _passport_key, _last_key_time
@@ -129,7 +132,7 @@ def index():
 def server_static(filepath):
     public_files = {
         "index.html", "manifest.json", "sw.js", "icon-192.png", "icon-512.png",
-        "sagak_icon.png", "src/styles.css", "src/config.js", "src/data.js",
+        "sagak_icon.png", "src/styles.css", "src/tailwind.compiled.css", "src/config.js", "src/data.js",
         "src/google-drive.js", "src/sagak-crypto.js", "src/app.compiled.js",
     }
     if filepath not in public_files:
@@ -150,7 +153,17 @@ def check_spelling():
             response.status = 413
             return json.dumps({"error": "요청 본문이 너무 큽니다."}, ensure_ascii=False)
 
-        data = request.json or {}
+        if request.get_header("Origin") not in (None, request.urlparts.scheme + "://" + request.urlparts.netloc):
+            response.status = 403
+            return json.dumps({"error": "허용되지 않은 요청입니다."}, ensure_ascii=False)
+        if content_length <= 0 or request.content_type.split(";")[0].strip() != "application/json":
+            response.status = 400
+            return json.dumps({"error": "JSON 요청이 필요합니다."}, ensure_ascii=False)
+        try:
+            data = json.loads(request.body.read(MAX_BODY_BYTES + 1))
+        except (ValueError, UnicodeError):
+            response.status = 400
+            return json.dumps({"error": "잘못된 JSON입니다."}, ensure_ascii=False)
         if not isinstance(data, dict):
             response.status = 400
             return json.dumps({"error": "잘못된 요청 형식입니다."}, ensure_ascii=False)
@@ -171,6 +184,13 @@ def check_spelling():
                 "errors": []
             }, ensure_ascii=False)
 
+        now = time.monotonic()
+        while _recent and now - _recent[0] >= 60:
+            _recent.popleft()
+        if len(_recent) >= RATE_LIMIT:
+            response.status = 429
+            return json.dumps({"error": "잠시 후 다시 검사해주세요."}, ensure_ascii=False)
+        _recent.append(now)
         pkey = get_passport_key()
         headers = {
             "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -183,6 +203,9 @@ def check_spelling():
         cur_err_id = 0
 
         for chunk in chunks:
+            if time.monotonic() - now > 100:
+                response.status = 504
+                return json.dumps({"error": "검사 시간이 초과되었습니다."}, ensure_ascii=False)
             payload = {
                 "passportKey": pkey,
                 "color_blindness": "0",
@@ -208,15 +231,9 @@ def check_spelling():
                     payload["passportKey"] = pkey
                     continue
 
-            if not res_json or "error" in res_json.get("message", {}):
-                # Fallback: treat this chunk as plain text
-                final_tokens.append({
-                    "text": chunk,
-                    "is_err": False,
-                    "err_id": None,
-                    "type": None
-                })
-                continue
+            if not res_json or "error" in res_json.get("message", {}) or not res_json.get("message", {}).get("result"):
+                response.status = 502
+                return json.dumps({"error": "일부 문단을 검사하지 못했습니다. 다시 시도해주세요."}, ensure_ascii=False)
 
             msg_result = res_json.get("message", {}).get("result", {})
             origin_html = msg_result.get("origin_html", chunk)
@@ -268,5 +285,6 @@ def check_spelling():
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))
-    print(f"Starting Interactive Spell Inspector server on http://0.0.0.0:{port}")
-    run(app, host="0.0.0.0", port=port, quiet=False)
+    host = os.environ.get("HOST", "127.0.0.1")
+    print(f"Summer editor http://{host}:{port}")
+    run(app, host=host, port=port, quiet=False)

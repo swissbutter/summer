@@ -1,29 +1,22 @@
-const fs = require('fs');
-const https = require('https');
-const path = require('path');
-
-console.log('[Build] Pre-compiling src/app.js -> src/app.compiled.js...');
-
-https.get('https://unpkg.com/@babel/standalone@8.0.4/babel.min.js', (res) => {
-    let data = '';
-    res.on('data', chunk => data += chunk);
-    res.on('end', () => {
-        const babelModule = { exports: {} };
-        const fn = new Function('module', 'exports', 'global', 'window', data + '; return module.exports || window.Babel || global.Babel;');
-        const BabelObj = fn(babelModule, babelModule.exports, global, global);
-        const Babel = BabelObj.Babel || BabelObj;
-
-        const appJsPath = path.join(__dirname, 'src', 'app.js');
-        const appCompiledPath = path.join(__dirname, 'src', 'app.compiled.js');
-
-        const sourceCode = fs.readFileSync(appJsPath, 'utf-8');
-        const compiled = Babel.transform(sourceCode, {
-            presets: [['react', { runtime: 'classic' }]]
-        }).code;
-        fs.writeFileSync(appCompiledPath, compiled, 'utf-8');
-
-        console.log(`[Build] SUCCESS! Compiled ${sourceCode.length} bytes -> ${compiled.length} bytes.`);
-    });
-}).on('error', (err) => {
-    console.error('[Build] Failed to fetch Babel:', err);
-});
+// Run with node build.js or deno run --allow-env --allow-read --allow-write --allow-run=deno build.js
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import { execFileSync } from 'node:child_process';
+const tmp = fs.mkdtempSync(path.join(__dirname, '.build-'));
+try {
+    const input = path.join(tmp, 'app.jsx');
+    const output = path.join(tmp, 'bundle.js');
+    fs.copyFileSync(path.join(__dirname, 'src/app.js'), input);
+    execFileSync('deno', ['bundle', '--no-config', '--no-remote', '--no-npm', '--format=iife',
+        '--platform=browser', '--minify', input, '-o', output], { stdio: 'inherit' });
+    execFileSync('deno', ['run', '--no-lock', '--allow-sys', '--allow-read', '--allow-env',
+        '--allow-write=' + tmp, 'npm:tailwindcss@3.4.17', '-c', 'tailwind.config.cjs',
+        '-i', 'src/tailwind.css', '-o', path.join(tmp, 'style.css'), '--minify'],
+        { cwd: __dirname, stdio: 'inherit' });
+    fs.renameSync(path.join(tmp, 'style.css'), path.join(__dirname, 'src/tailwind.compiled.css'));
+    fs.renameSync(output, path.join(__dirname, 'src/app.compiled.js'));
+} finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+}

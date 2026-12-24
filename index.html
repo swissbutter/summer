@@ -7,8 +7,8 @@
     <title>썸머 에디터</title>
     <meta http-equiv="Content-Security-Policy" content="
         default-src 'self';
-        script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdn.jsdelivr.net https://cdn.tailwindcss.com https://accounts.google.com https://apis.google.com;
-        style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdn.tailwindcss.com https://fonts.googleapis.com;
+        script-src 'self' 'sha384-c4FwTQ+6ZCQb6N87HMfB55Hzuau07sWnf8iz5Zum45IitPHMXnA7flrtGexaqPXB' 'sha384-P8XlZqsdOMuEhFca4/Eoqo2jIlCnGmippYJ9CDDXLLchaT4tHboxngI8NwOjWERO' https://unpkg.com https://cdn.jsdelivr.net https://accounts.google.com https://apis.google.com;
+        style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com;
         img-src 'self' data: blob: https:;
         font-src 'self' data: https://hangeul.pstatic.net https://cdn.jsdelivr.net https://fonts.gstatic.com;
         connect-src 'self' https://www.googleapis.com https://accounts.google.com https://oauth2.googleapis.com;
@@ -21,7 +21,6 @@
 
     <link rel="preconnect" href="https://unpkg.com" crossorigin>
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-    <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
     <link rel="preconnect" href="https://accounts.google.com" crossorigin>
 
     <script src="src/config.js"></script>
@@ -41,7 +40,6 @@
     <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"
         integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"
         crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/framer-motion@10.16.4/dist/framer-motion.js"
         integrity="sha384-3jn0L4WD/7+km/BSeyWZDSF25MwedyrmDKU2Teb+iPLGUrbDKIe4ojwmzayKc12G"
         crossorigin="anonymous" referrerpolicy="no-referrer"></script>
@@ -80,23 +78,7 @@
             });
         }
     </script>
-    <script>
-        tailwind.config = {
-            darkMode: 'class',
-            theme: {
-                extend: {
-                    colors: {
-                        darkbg: '#09090b',
-                        darkpanel: '#18181b',
-                        darkborder: '#27272a',
-                    },
-                    borderRadius: {
-                        'sm': '3px',
-                    }
-                }
-            }
-        }
-    </script>
+    <link rel="stylesheet" href="src/tailwind.compiled.css?v=1.2.5">
     <link rel="stylesheet" href="src/styles.css?v=1.2.3">
 </head>
 
@@ -105,8 +87,8 @@
 
     <script src="src/data.js?v=1.2.3"></script>
 
-    <script src="src/google-drive.js?v=1.2.3"></script>
-    <script src="src/sagak-crypto.js?v=1.2.4"></script>
-    <script src="src/app.compiled.js?v=1.2.4"></script>
+    <script src="src/google-drive.js?v=1.2.5"></script>
+    <script src="src/sagak-crypto.js?v=1.2.5"></script>
+    <script src="src/app.compiled.js?v=1.2.5"></script>
 </body>
 </html>
