@@ -155,7 +155,7 @@ class handler(BaseHTTPRequestHandler):
 
     def _client_key(self):
         forwarded = self.headers.get('X-Forwarded-For', '')
-        if forwarded:
+        if forwarded and os.environ.get('TRUST_PROXY') == '1':
             return forwarded.split(',')[0].strip()
         return self.client_address[0] if self.client_address else 'unknown'
 
@@ -249,7 +249,11 @@ class handler(BaseHTTPRequestHandler):
             all_errors = []
             cur_err_id = 0
 
+            deadline = time.monotonic() + 100
             for chunk in chunks:
+                if time.monotonic() > deadline:
+                    self._send_json(504, {"error": "검사 시간이 초과되었습니다."}, origin)
+                    return
                 payload = {
                     "passportKey": pkey,
                     "color_blindness": "0",
@@ -275,14 +279,9 @@ class handler(BaseHTTPRequestHandler):
                         payload["passportKey"] = pkey
                         continue
 
-                if not res_json or "error" in res_json.get("message", {}):
-                    final_tokens.append({
-                        "text": chunk,
-                        "is_err": False,
-                        "err_id": None,
-                        "type": None
-                    })
-                    continue
+                if not res_json or "error" in res_json.get("message", {}) or not res_json.get("message", {}).get("result"):
+                    self._send_json(502, {"error": "일부 문단을 검사하지 못했습니다. 다시 시도해주세요."}, origin)
+                    return
 
                 msg_result = res_json.get("message", {}).get("result", {})
                 origin_html = msg_result.get("origin_html", chunk)
