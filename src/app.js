@@ -35,7 +35,7 @@
                 if (['http:', 'https:', 'data:'].includes(parsed.protocol)) {
                     return parsed.href;
                 }
-            } catch (e) {}
+            } catch {}
             return '';
         };
 
@@ -59,7 +59,7 @@
                 content: String(project.content ?? ''),
                 nodes: Array.isArray(project.nodes) ? project.nodes : [],
                 edges: Array.isArray(project.edges) ? project.edges : [],
-                history: Array.isArray(project.history) ? project.history.filter(isRecord) : []
+                history: Array.isArray(project.history) ? project.history.filter(isRecord).slice(-20) : []
             })) : [];
 
             if (!booksArray.every(isRecord)) return null;
@@ -170,7 +170,8 @@
                 exit={{ y: 50, opacity: 0, scale: 0.9, x: '-50%' }} 
                 className="fixed bottom-10 left-1/2 z-[9999] flex items-center gap-3 bg-zinc-800 dark:bg-zinc-100 text-white dark:text-zinc-900 px-6 py-3 rounded-full shadow-2xl"
             >
-                <span className="text-sm font-bold">{message}</span>
+                <span role={type === "error" ? "alert" : "status"} className="text-sm font-bold">{message}</span>
+                <button type="button" aria-label="닫기" onClick={onClose}>×</button>
             </motion.div>
         ));
 
@@ -594,7 +595,7 @@
         });
 
         // BookCover
-        const BookCover = memo(({ book, onClick, onDelete, onEdit, isDragging, isDropTarget, dragHandleProps }) => {
+        const BookCover = memo(({ book, onClick, onEdit, isDragging, isDropTarget, dragHandleProps }) => {
             return (
                 <div
                     className={`group perspective-1000 relative transition-transform duration-200 ${isDragging ? 'scale-105 z-50' : ''} ${isDropTarget ? 'scale-95' : ''}`}
@@ -1117,7 +1118,7 @@
                 try {
                     await onExport(filename, exportType, password);
                     onClose();
-                } catch (error) {
+                } catch {
                     alert(exportType === 'vel'
                         ? '암호화 저장에 실패했습니다. HTTPS 또는 localhost에서 다시 시도해주세요.'
                         : '파일 저장에 실패했습니다.');
@@ -1137,7 +1138,7 @@
                     if (!validated) throw new Error("유효하지 않은 데이터 구조입니다.");
                     setDecryptedData(validated);
                     setImportStep('mode');
-                } catch (error) {
+                } catch {
                     alert("비밀번호가 틀리거나 손상된 파일입니다.");
                 }
             };
@@ -1619,7 +1620,23 @@
             );
         };
 
-        const Workspace = ({ currentBook, user, onLogin, onLogout, onUpdateBook, onExit, showToast, isDarkMode, toggleDarkMode, fontMode, toggleFont, setFontMode, focusPosition, setFocusPosition, defaultTargetCount, setDefaultTargetCount, editorWidth, setEditorWidth, editorFontSize, setEditorFontSize, showDocWordCount, setShowDocWordCount, enableHistory, setEnableHistory, cloudAutoSaveInterval, setCloudAutoSaveInterval, nickname, setNickname }) => {
+        function useDeferredActions() {
+            const timers = useRef(new Set());
+            useEffect(() => () => {
+                timers.current.forEach(id => clearTimeout(id));
+                timers.current.clear();
+            }, []);
+            return useCallback((action, delay) => {
+                const id = setTimeout(() => {
+                    timers.current.delete(id);
+                    action();
+                }, delay);
+                timers.current.add(id);
+            }, []);
+        }
+
+        const Workspace = ({ currentBook, user, onLogin, onLogout, onUpdateBook, onExit, showToast, isDarkMode, toggleDarkMode, fontMode, setFontMode, focusPosition, setFocusPosition, defaultTargetCount, setDefaultTargetCount, editorWidth, setEditorWidth, editorFontSize, setEditorFontSize, showDocWordCount, setShowDocWordCount, enableHistory, setEnableHistory, nickname, setNickname }) => {
+            const defer = useDeferredActions();
             const [projects, setProjects] = useState(currentBook.projects || []);
             const [trash, setTrash] = useState(currentBook.trash || []); // 휴지통
             const [isTrashOpen, setIsTrashOpen] = useState(false); // 휴지통 열림 상태
@@ -1644,8 +1661,8 @@
 
             // 프로젝트 및 모드 상태 저장
             useEffect(() => {
-                localStorage.setItem(`sagak_last_proj_${currentBook.id}`, activeProjectId);
-                localStorage.setItem(`sagak_last_mode_${currentBook.id}`, corkboardMode);
+                savePreference(`sagak_last_proj_${currentBook.id}`, activeProjectId);
+                savePreference(`sagak_last_mode_${currentBook.id}`, corkboardMode);
             }, [activeProjectId, corkboardMode, currentBook.id]);
             const [corkboardSearch, setCorkboardSearch] = useState('');
             const [corkboardStatusFilter, setCorkboardStatusFilter] = useState(null);
@@ -1713,15 +1730,38 @@
             const [spellPopoverPos, setSpellPopoverPos] = useState(null);
             const spellInspectionRef = useRef(null);
 
+            const spellRequest = useRef(null);
+            const spellTimer = useRef(null);
+            const spellSource = useRef(null);
+            const latestProjects = useRef(projects);
+            latestProjects.current = projects;
+            const cancelSpell = useCallback(() => {
+                spellRequest.current?.abort();
+                spellRequest.current = null;
+                clearTimeout(spellTimer.current);
+                spellSource.current = null;
+            }, []);
+            useEffect(() => cancelSpell, [cancelSpell]);
+            const scheduleSpell = (fn, delay) => {
+                clearTimeout(spellTimer.current);
+                spellTimer.current = setTimeout(fn, delay);
+            };
             const startSpellCheck = async (doc) => {
+                if (spellRequest.current) return;
                 const text = (doc.content || '').trim();
                 if (!text) {
                     showToast('검사할 본문 내용이 없습니다.', 'error');
                     return;
                 }
+                if (!window.confirm('맞춤법 검사를 위해 이 문서 본문 전체를 네이버에 전송합니다. 계속할까요?')) return;
+                exitSpellInspection();
+                const controller = new AbortController();
+                spellRequest.current = controller;
+                const deadline = setTimeout(() => controller.abort(), 120000);
                 setIsSpellChecking(true);
                 try {
                     const res = await fetch('/api/check', {
+                        signal: controller.signal,
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ text: doc.content || '' })
@@ -1729,19 +1769,33 @@
                     let data = {};
                     try {
                         data = await res.json();
-                    } catch (jsonErr) {
+                    } catch {
                         data = {};
+                    }
+                    if (controller.signal.aborted) throw new Error('cancelled');
+                    if (latestProjects.current.find(p => p.id === doc.id)?.content !== doc.content) {
+                        showToast('검사 중 본문이 바뀌었습니다. 다시 검사해주세요.', 'error');
+                        return;
                     }
                     if (!res.ok) {
                         showToast(data.error || '맞춤법 검사 서버에서 오류가 발생했습니다.', 'error');
                         setIsSpellChecking(false);
                         return;
                     }
-                    if (!data.errors || data.errors.length === 0) {
+                    if (!Array.isArray(data.errors) || !Array.isArray(data.tokens)) {
+                        showToast('검사 결과를 확인할 수 없습니다.', 'error');
+                        return;
+                    }
+                    if (data.errors.length === 0) {
                         showToast(data.warning || '맞춤법 오류가 없습니다! 완벽합니다. ✨', data.warning ? 'error' : 'success');
                         setIsSpellChecking(false);
                         return;
                     }
+                    if (data.tokens.map(t => t.text).join('') !== doc.content) {
+                        showToast('검사 결과와 원문이 달라 교정을 중단했습니다.', 'error');
+                        return;
+                    }
+                    spellSource.current = doc.content;
                     setSpellTokens(data.tokens || []);
                     setSpellErrors(data.errors || []);
                     setSpellInspectDocId(doc.id);
@@ -1749,13 +1803,17 @@
                     setSpellManualInput(data.errors[0]?.suggestion || '');
                     showToast(`맞춤법 오류 ${data.errors.length}건이 발견되었습니다.`, 'info');
                     
-                    setTimeout(() => {
-                        positionSpellPopover(0);
-                    }, 50);
-                } catch (err) {
-                    console.error('Spell check error:', err);
-                    showToast('맞춤법 서버(8080) 연결에 실패했습니다.', 'error');
-                    setIsSpellChecking(false);
+                    scheduleSpell(() => positionSpellPopover(0), 50);
+                } catch {
+                    if (spellRequest.current === controller) {
+                        showToast(controller.signal.aborted ? '맞춤법 검사 시간이 초과되었습니다.' : '맞춤법 서버 연결에 실패했습니다.', 'error');
+                    }
+                } finally {
+                    clearTimeout(deadline);
+                    if (spellRequest.current === controller) {
+                        spellRequest.current = null;
+                        setIsSpellChecking(false);
+                    }
                 }
             };
 
@@ -1788,6 +1846,12 @@
             };
 
             const applySpellCorrection = (newText) => {
+                const source = spellSource.current;
+                if (latestProjects.current.find(p => p.id === spellInspectDocId)?.content !== source) {
+                    exitSpellInspection();
+                    showToast('본문이 변경되어 교정을 중단했습니다.', 'error');
+                    return;
+                }
                 const targetIdx = spellCurrentErrorIdx;
                 
                 const nextErrors = spellErrors.map((err, idx) => 
@@ -1809,12 +1873,19 @@
                         finalStr += token.text;
                     }
                 });
-                setProjects(prev => prev.map(p => p.id === spellInspectDocId ? { ...p, content: finalStr } : p));
+                spellSource.current = finalStr;
+                setProjects(prev => prev.map(p => p.id === spellInspectDocId && p.content === source ? { ...p, content: finalStr } : p));
 
                 advanceSpell(nextErrors);
             };
 
             const passSpellCurrent = () => {
+                const source = spellSource.current;
+                if (latestProjects.current.find(p => p.id === spellInspectDocId)?.content !== source) {
+                    exitSpellInspection();
+                    showToast('본문이 변경되어 교정을 중단했습니다.', 'error');
+                    return;
+                }
                 const targetIdx = spellCurrentErrorIdx;
                 const nextErrors = spellErrors.map((err, idx) => 
                     idx === targetIdx ? { ...err, is_passed: true, is_fixed: false } : err
@@ -1831,22 +1902,23 @@
                 if (nextIdx < errors.length) {
                     setSpellCurrentErrorIdx(nextIdx);
                     setSpellManualInput(errors[nextIdx].suggestion || '');
-                    setTimeout(() => positionSpellPopover(nextIdx), 50);
+                    scheduleSpell(() => positionSpellPopover(nextIdx), 50);
                 } else {
                     const remIdx = errors.findIndex(e => !e.is_fixed && !e.is_passed);
                     if (remIdx !== -1) {
                         setSpellCurrentErrorIdx(remIdx);
                         setSpellManualInput(errors[remIdx].suggestion || '');
-                        setTimeout(() => positionSpellPopover(remIdx), 50);
+                        scheduleSpell(() => positionSpellPopover(remIdx), 50);
                     } else {
                         setSpellPopoverPos(null);
                         showToast('모든 맞춤법 교정이 완료되었습니다! 🎉', 'success');
-                        setTimeout(() => exitSpellInspection(), 1500);
+                        scheduleSpell(exitSpellInspection, 1500);
                     }
                 }
             };
 
             const exitSpellInspection = () => {
+                cancelSpell();
                 setSpellInspectDocId(null);
                 setSpellTokens([]);
                 setSpellErrors([]);
@@ -2253,7 +2325,7 @@
 
                 setActiveProjectId(id);
                 // 다른 문서로 전환 시 맞춤법 검사 중지
-                if (spellInspectDocId && spellInspectDocId !== id) {
+                if (spellRequest.current || (spellInspectDocId && spellInspectDocId !== id)) {
                     exitSpellInspection();
                 }
                 if (target && target.type !== 'doc') {
@@ -2596,7 +2668,8 @@
                 const itemToRestore = trash.find(p => p.id === id);
                 if (!itemToRestore) return;
 
-                const { deletedAt, ...restoredProject } = itemToRestore;
+                const restoredProject = { ...itemToRestore };
+                delete restoredProject.deletedAt;
                 setProjects(prev => [...prev, restoredProject]);
                 setTrash(prev => prev.filter(p => p.id !== id));
                 showToast("복원됨");
@@ -3193,7 +3266,7 @@
                     })
                 );
 
-                setTimeout(() => fitToScreen(finalNodes), 100);
+                defer(() => fitToScreen(finalNodes), 100);
 
             }, [activeProject, saveHistory, updateActiveProject, fitToScreen]);
 
@@ -3421,12 +3494,7 @@
                             isDarkMode={isDarkMode}
                             toggleDarkMode={toggleDarkMode}
                             fontMode={fontMode}
-                            toggleFont={toggleFont}
                             setFontMode={setFontMode}
-                            activeProject={activeProject}
-                            onUpdateProject={(updated) => {
-                                setProjects(prev => prev.map(p => p.id === updated.id ? updated : p));
-                            }}
                             focusPosition={focusPosition}
                             setFocusPosition={setFocusPosition}
                             defaultTargetCount={defaultTargetCount}
@@ -3439,8 +3507,6 @@
                             setShowDocWordCount={setShowDocWordCount}
                             enableHistory={enableHistory}
                             setEnableHistory={setEnableHistory}
-                            cloudAutoSaveInterval={cloudAutoSaveInterval}
-                            setCloudAutoSaveInterval={setCloudAutoSaveInterval}
                             nickname={nickname}
                             setNickname={setNickname}
                         />
@@ -3747,7 +3813,7 @@
                                                                                                                                                                                                                                                                                                         if (num > 0 && num <= cards.length) {
                                                                                                                                                                                                                                                                                                             cards[num-1].scrollIntoView({ behavior: 'smooth', block: 'center' });
                                                                                                                                                                                                                                                                                                             cards[num-1].classList.add('ring-4', 'ring-indigo-500', 'ring-offset-4', 'dark:ring-offset-zinc-900');
-                                                                                                                                                                                                                                                                                                            setTimeout(() => cards[num-1].classList.remove('ring-4', 'ring-indigo-500', 'ring-offset-4', 'dark:ring-offset-zinc-900'), 2000);
+                                                                                                                                                                                                                                                                                                            defer(() => cards[num-1].classList.remove('ring-4', 'ring-indigo-500', 'ring-offset-4', 'dark:ring-offset-zinc-900'), 2000);
                                                                                                                                                                                                                                                                                                             setCorkboardSearch('');
                                                                                                                                                                                                                                                                                                         } else {
                                                                                                                                                                                                                                                                                                             showToast("유효하지 않은 번호입니다", "error");
@@ -3773,7 +3839,7 @@
                                                                                                                                                                                                                                                                                                         if (num > 0 && num <= cards.length) {
                                                                                                                                                                                                                                                                                                             cards[num-1].scrollIntoView({ behavior: 'smooth', block: 'center' });
                                                                                                                                                                                                                                                                                                             cards[num-1].classList.add('ring-4', 'ring-indigo-500', 'ring-offset-4', 'dark:ring-offset-zinc-900');
-                                                                                                                                                                                                                                                                                                            setTimeout(() => cards[num-1].classList.remove('ring-4', 'ring-indigo-500', 'ring-offset-4', 'dark:ring-offset-zinc-900'), 2000);
+                                                                                                                                                                                                                                                                                                            defer(() => cards[num-1].classList.remove('ring-4', 'ring-indigo-500', 'ring-offset-4', 'dark:ring-offset-zinc-900'), 2000);
                                                                                                                                                                                                                                                                                                             setCorkboardSearch('');
                                                                                                                                                                                                                                                                                                         } else {
                                                                                                                                                                                                                                                                                                             showToast("유효하지 않은 번호입니다", "error");
@@ -3865,7 +3931,7 @@
                                                                                                                                                                                                             const cards = document.querySelectorAll('.corkboard-card');
                                                                                                                                                                                                             cards[idx].scrollIntoView({ behavior: 'smooth', block: 'center' });
                                                                                                                                                                                                             cards[idx].classList.add('ring-4', 'ring-indigo-500', 'ring-offset-4', 'dark:ring-offset-zinc-900');
-                                                                                                                                                                                                            setTimeout(() => cards[idx].classList.remove('ring-4', 'ring-indigo-500', 'ring-offset-4', 'dark:ring-offset-zinc-900'), 2000);
+                                                                                                                                                                                                            defer(() => cards[idx].classList.remove('ring-4', 'ring-indigo-500', 'ring-offset-4', 'dark:ring-offset-zinc-900'), 2000);
                                                                                                                                                                                                         }}
                                                                                                                                                                                                         className="absolute -top-2 -left-2 w-6 h-6 bg-slate-800 text-white text-[10px] font-black rounded-full flex items-center justify-center shadow-lg z-10 border-2 border-white dark:border-zinc-700 group-hover/card:bg-indigo-600 transition-colors cursor-pointer"
                                                                                                                                                                                                         title="클릭하여 카드 강조"
@@ -4227,7 +4293,7 @@
                                                     if (node) { setTempEdge({ fromId: id, toX: node.x + CARD_W / 2, toY: node.y + CARD_H / 2 }); }
                                                 }
                                             }}
-                                            onMouseUp={(e, id) => {
+                                            onMouseUp={(_, id) => {
                                                 if (tempEdge && id !== tempEdge.fromId) {
                                                     const edgeExists = edges.some(e => (e.from === tempEdge.fromId && e.to === id) || (e.from === id && e.to === tempEdge.fromId));
                                                     if (!edgeExists) {
@@ -4633,7 +4699,7 @@
                                                 ? 'bg-indigo-600 text-white shadow-sm font-black'
                                                 : 'text-slate-600 hover:text-indigo-600 hover:bg-slate-100 dark:text-zinc-300 dark:hover:text-indigo-300 dark:hover:bg-zinc-700/80'
                                             }`}
-                                            title="맞춤법 검사 및 교정"
+                                            disabled={isSpellChecking} title="맞춤법 검사 및 교정"
                                         >
                                             <svg xmlns="http://www.w3.org/2000/svg" className={`w-3.5 h-3.5 ${isSpellChecking ? 'animate-spin' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                                 {isSpellChecking ? (
@@ -5448,7 +5514,7 @@
             );
         };
 
-        const SystemSettingsModal = ({ onClose, user, onLogin, onLogout, isDarkMode, toggleDarkMode, fontMode, toggleFont, setFontMode, activeProject, onUpdateProject, focusPosition, setFocusPosition, defaultTargetCount, setDefaultTargetCount, editorWidth, setEditorWidth, editorFontSize, setEditorFontSize, showDocWordCount, setShowDocWordCount, enableHistory, setEnableHistory, cloudAutoSaveInterval, setCloudAutoSaveInterval, nickname, setNickname }) => {
+        const SystemSettingsModal = ({ onClose, user, onLogin, onLogout, isDarkMode, toggleDarkMode, fontMode, setFontMode, focusPosition, setFocusPosition, defaultTargetCount, setDefaultTargetCount, editorWidth, setEditorWidth, editorFontSize, setEditorFontSize, showDocWordCount, setShowDocWordCount, enableHistory, setEnableHistory, nickname, setNickname }) => {
             const [editingNickname, setEditingNickname] = useState(false);
             const [draftNickname, setDraftNickname] = useState(nickname);
             const [fontDropdownOpen, setFontDropdownOpen] = useState(false);
@@ -5820,11 +5886,12 @@
             );
         };
 
-        const Library = ({ books, user, onLogin, onLogout, onSelectBook, onCreateBook, onDeleteBook, onUpdateBook, onImport, onReorderBooks, onCloudUpload, onCloudDownload, isDarkMode, toggleDarkMode, setIsDarkMode, fontMode, toggleFont, setFontMode, focusPosition, setFocusPosition, defaultTargetCount, setDefaultTargetCount, editorWidth, setEditorWidth, editorFontSize, setEditorFontSize, showDocWordCount, setShowDocWordCount, enableHistory, setEnableHistory, cloudAutoSaveInterval, setCloudAutoSaveInterval, nickname, setNickname, cloudImportData, onClearCloudImport }) => {
+        const Library = ({ books, user, onLogin, onLogout, onSelectBook, onCreateBook, onDeleteBook, onUpdateBook, onImport, onReorderBooks, onCloudUpload, onCloudDownload, isDarkMode, toggleDarkMode, setIsDarkMode, fontMode, setFontMode, focusPosition, setFocusPosition, defaultTargetCount, setDefaultTargetCount, editorWidth, setEditorWidth, editorFontSize, setEditorFontSize, showDocWordCount, setShowDocWordCount, enableHistory, setEnableHistory, nickname, setNickname, cloudImportData, onClearCloudImport }) => {
+            const defer = useDeferredActions();
             const [modalConfig, setModalConfig] = useState({ isOpen: false, mode: 'create', targetBook: null });
             const [showSystemSettings, setShowSystemSettings] = useState(false);
             const [viewMode, setViewMode] = useState(() => localStorage.getItem('libraryViewMode') || 'cover');
-            useEffect(() => { localStorage.setItem('libraryViewMode', viewMode); }, [viewMode]);
+            useEffect(() => { savePreference('libraryViewMode', viewMode); }, [viewMode]);
 
             // ------------------------------------------------------------
             // 데스크탑 웹앱 설치 버튼
@@ -5861,7 +5928,7 @@
                 installPromptEvent.prompt();
                 try {
                     await installPromptEvent.userChoice;
-                } catch (e) { /* 사용자가 그냥 닫아도 무시 */ }
+                } catch { /* 사용자가 그냥 닫아도 무시 */ }
                 // 프롬프트는 1회용이라 사용 후 비워줍니다.
                 window.__sagakInstallPrompt = null;
                 setInstallPromptEvent(null);
@@ -5910,7 +5977,8 @@
                 e.dataTransfer.effectAllowed = 'move';
                 e.dataTransfer.setData('text/plain', bookId);
                 dragDataRef.current = { draggingId: bookId, overId: null };
-                setTimeout(() => {
+                defer(() => {
+                    if (dragDataRef.current.draggingId !== bookId) return;
                     setDragState({ draggingId: bookId, overId: null });
                 }, 0);
             };
@@ -6035,7 +6103,7 @@
                     try {
                         JSON.parse(fileContent);
                         isEncrypted = false;
-                    } catch (jsonError) {
+                    } catch {
                         isEncrypted = true;
                     }
 
@@ -6051,14 +6119,13 @@
                     if (cloudImportMeta) {
                         if (cloudImportMeta.nickname) setNickname(cloudImportMeta.nickname);
                         if (cloudImportMeta.isDarkMode !== undefined) setIsDarkMode(cloudImportMeta.isDarkMode);
-                        if (cloudImportMeta.fontMode) setFontMode(cloudImportMeta.fontMode);
+                        if (Object.hasOwn(FONT_DISPLAY_NAMES, cloudImportMeta.fontMode)) setFontMode(cloudImportMeta.fontMode);
                         if (cloudImportMeta.focusPosition !== undefined) setFocusPosition(cloudImportMeta.focusPosition);
                         if (cloudImportMeta.defaultTargetCount) setDefaultTargetCount(cloudImportMeta.defaultTargetCount);
                         if (cloudImportMeta.editorWidth) setEditorWidth(cloudImportMeta.editorWidth);
                         if (cloudImportMeta.editorFontSize) setEditorFontSize(cloudImportMeta.editorFontSize);
                         if (cloudImportMeta.showDocWordCount !== undefined) setShowDocWordCount(cloudImportMeta.showDocWordCount);
                         if (cloudImportMeta.enableHistory !== undefined) setEnableHistory(cloudImportMeta.enableHistory);
-                        if (cloudImportMeta.cloudAutoSaveInterval) setCloudAutoSaveInterval(cloudImportMeta.cloudAutoSaveInterval);
                         setCloudImportMeta(null);
                     }
                 } else {
@@ -6158,7 +6225,6 @@
                             isDarkMode={isDarkMode}
                             toggleDarkMode={toggleDarkMode}
                             fontMode={fontMode}
-                            toggleFont={toggleFont}
                             setFontMode={setFontMode}
                             focusPosition={focusPosition}
                             setFocusPosition={setFocusPosition}
@@ -6172,8 +6238,6 @@
                             setShowDocWordCount={setShowDocWordCount}
                             enableHistory={enableHistory}
                             setEnableHistory={setEnableHistory}
-                            cloudAutoSaveInterval={cloudAutoSaveInterval}
-                            setCloudAutoSaveInterval={setCloudAutoSaveInterval}
                             nickname={nickname}
                             setNickname={setNickname}
                         />
@@ -6351,8 +6415,8 @@
                                                 <button
                                                     type="button"
                                                     onClick={handleCloudSaveMenuClick}
-                                                    disabled={!user || cloudLoading}
-                                                    className={`w-full text-left flex items-center gap-2 px-3 py-2 text-sm font-medium ${!user ? 'text-slate-300 dark:text-zinc-500 cursor-not-allowed' : 'text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800'}`}
+                                                    disabled={!user?.email || cloudLoading}
+                                                    className={`w-full text-left flex items-center gap-2 px-3 py-2 text-sm font-medium ${!user?.email ? 'text-slate-300 dark:text-zinc-500 cursor-not-allowed' : 'text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800'}`}
                                                 >
                                                     <IconGoogle className="w-3.5 h-3.5" />
                                                     드라이브에 저장하기
@@ -6360,8 +6424,8 @@
                                                 <button
                                                     type="button"
                                                     onClick={handleCloudLoadMenuClick}
-                                                    disabled={!user || cloudLoading}
-                                                    className={`w-full text-left flex items-center gap-2 px-3 py-2 text-sm font-medium ${!user ? 'text-slate-300 dark:text-zinc-500 cursor-not-allowed' : 'text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800'}`}
+                                                    disabled={!user?.email || cloudLoading}
+                                                    className={`w-full text-left flex items-center gap-2 px-3 py-2 text-sm font-medium ${!user?.email ? 'text-slate-300 dark:text-zinc-500 cursor-not-allowed' : 'text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800'}`}
                                                 >
                                                     <IconGoogle className="w-3.5 h-3.5" />
                                                     드라이브에서 불러오기
@@ -6387,7 +6451,6 @@
                                             <BookCover
                                                 book={book}
                                                 onClick={() => !dragState.draggingId && onSelectBook(book.id)}
-                                                onDelete={onDeleteBook}
                                                 onEdit={(target) => setModalConfig({ isOpen: true, mode: 'edit', targetBook: target })}
                                                 isDragging={dragState.draggingId === book.id}
                                                 isDropTarget={dragState.overId === book.id && dragState.draggingId !== book.id}
@@ -6498,6 +6561,74 @@
             }
         }
 
+        // Passwords live only in the dialog and the current backup operation.
+        function drivePassword(saving) {
+            return new Promise(resolve => {
+                const dialog = document.createElement('dialog');
+                dialog.className = 'rounded-xl p-6 shadow-xl max-w-sm bg-white text-zinc-900';
+                const form = document.createElement('form');
+                form.method = 'dialog';
+                form.className = 'flex flex-col gap-3';
+                const title = document.createElement('strong');
+                title.textContent = saving ? 'Google Drive 백업 암호 설정' : 'Google Drive 백업 암호 입력';
+                form.append(title);
+                const field = label => {
+                    const input = document.createElement('input');
+                    input.type = 'password';
+                    input.autocomplete = saving ? 'new-password' : 'current-password';
+                    input.placeholder = label;
+                    input.setAttribute('aria-label', label);
+                    input.className = 'border rounded p-2';
+                    input.required = true;
+                    form.append(input);
+                    return input;
+                };
+                const password = field('암호');
+                if (saving) {
+                    password.minLength = 8;
+                    const confirmation = field('암호 확인');
+                    const validate = () => confirmation.setCustomValidity(
+                        password.value === confirmation.value ? '' : '암호가 일치하지 않습니다.');
+                    password.oninput = confirmation.oninput = validate;
+                    form.append('8자 이상 입력하세요. 기존 백업을 교체하며 암호를 잊으면 복구할 수 없습니다.');
+                }
+                const submit = document.createElement('button');
+                submit.value = 'ok';
+                submit.textContent = saving ? '암호화하여 저장' : '불러오기';
+                submit.className = 'rounded bg-indigo-600 text-white p-2';
+                const cancel = document.createElement('button');
+                cancel.type = 'button';
+                cancel.textContent = '취소';
+                cancel.onclick = () => dialog.close();
+                form.append(submit, cancel);
+                dialog.append(form);
+                dialog.onclose = () => {
+                    const result = dialog.returnValue === 'ok' ? password.value : null;
+                    form.reset();
+                    dialog.remove();
+                    resolve(result);
+                };
+                document.body.append(dialog);
+                dialog.showModal();
+            });
+        }
+
+        async function readDriveBackup(raw) {
+            if (raw?.format !== 'summer-sgk2') return raw;
+            const password = await drivePassword(false);
+            if (!password) return null;
+            try {
+                return JSON.parse(await window.SagakCrypto.decrypt(raw.content, password));
+            } catch {
+                throw new Error('백업 암호가 다르거나 파일이 손상되었습니다.');
+            }
+        }
+
+        function savePreference(key, value) {
+            try { localStorage.setItem(key, value); }
+            catch { console.warn('편집기 설정을 저장하지 못했습니다.', key); }
+        }
+
         const App = () => {
             const [view, setView] = useState('library');
             const [user, setUser] = useState(() => {
@@ -6507,21 +6638,26 @@
                     const isGuest = localStorage.getItem('sagak_guest');
                     if (isGuest === 'true') return { name: '게스트', email: '', isGuest: true };
                     return null;
-                } catch (e) {
+                } catch {
                     return null;
                 }
             });
 
-            const handleGuestEnter = useCallback(() => {
+            const handleGuestEnter = () => {
                 const guestUser = { name: '게스트', email: '', isGuest: true };
-                setUser(guestUser);
-                localStorage.setItem('sagak_guest', 'true');
-            }, []);
+                if (!switchLibrary(guestUser)) return;
+                savePreference('sagak_guest', 'true');
+            };
             const [books, setBooks] = useState([]);
             const [nickname, setNickname] = useState(() => localStorage.getItem('sagak_nickname') || '');
             const [cloudImportData, setCloudImportData] = useState(null);
             const [isDirty, setIsDirty] = useState(false);
-            const [isLoaded, setIsLoaded] = useState(false);
+            const [storageError, setStorageError] = useState('');
+            const storageKey = useRef(null);
+            const savedBooks = useRef(books);
+            const accountEpoch = useRef(0);
+            const booksRef = useRef(books);
+            booksRef.current = books;
             const [authNotice, setAuthNotice] = useState(null);
             const [isReauthing, setIsReauthing] = useState(false);
             const authRetryRef = useRef(null);
@@ -6537,24 +6673,56 @@
             const [editorFontSize, setEditorFontSize] = useState(() => parseInt(localStorage.getItem('sagak_editor_fontsize')) || 18);
             const [showDocWordCount, setShowDocWordCount] = useState(() => localStorage.getItem('sagak_show_doc_wordcount') !== 'false');
             const [enableHistory, setEnableHistory] = useState(() => localStorage.getItem('sagak_enable_history') !== 'false');
-            const [cloudAutoSaveInterval, setCloudAutoSaveInterval] = useState(() => parseInt(localStorage.getItem('sagak_cloud_autosave_interval')) || 10);
 
-            const isInitialRender = useRef(true);
             const saveTimerRef = useRef(null);
-
-            // 로컬 데이터 로딩
-            useEffect(() => {
-                const saved = localStorage.getItem('sagak_library');
-                if (saved) {
-                    try {
-                        const parsed = JSON.parse(saved);
-                        if (Array.isArray(parsed)) {
-                            setBooks(parsed);
-                        }
-                    } catch(e) { console.error("로컬 데이터 로드 실패:", e); }
+            const flushBooks = useCallback(() => {
+                clearTimeout(saveTimerRef.current);
+                if (savedBooks.current === booksRef.current) return true;
+                if (!storageKey.current) return false;
+                try {
+                    localStorage.setItem(storageKey.current, JSON.stringify(booksRef.current));
+                    savedBooks.current = booksRef.current;
+                    setIsDirty(false);
+                    setStorageError('');
+                    return true;
+                } catch {
+                    setIsDirty(true);
+                    setStorageError('저장 실패. 창을 닫기 전에 서재에서 파일로 내보내고 저장 공간을 확보해주세요.');
+                    return false;
                 }
-                setIsLoaded(true);
             }, []);
+            // Keep the original library in place, assigning it once to the previous session.
+            const switchLibrary = useCallback(next => {
+                if (!flushBooks()) return false;
+                try {
+                    const owner = next?.email?.trim().toLowerCase() || 'guest';
+                    let legacy = localStorage.getItem('sagak_library_owner');
+                    if (!legacy) {
+                        legacy = owner;
+                        localStorage.setItem('sagak_library_owner', legacy);
+                    }
+                    const key = !next ? null : owner === legacy ? 'sagak_library' : 'sagak_library:' + owner;
+                    const raw = key && localStorage.getItem(key);
+                    const loaded = raw === null ? [] : JSON.parse(raw);
+                    if (!Array.isArray(loaded) || loaded.some(b => !b || typeof b !== 'object' || Array.isArray(b))) throw new Error();
+                    accountEpoch.current++;
+                    storageKey.current = key;
+                    savedBooks.current = booksRef.current = loaded;
+                    setBooks(loaded);
+                    setCurrentBookId(null);
+                    setView('library');
+                    setCloudImportData(null);
+                    authRetryRef.current = null;
+                    setStorageError('');
+                    setUser(next);
+                    return true;
+                } catch {
+                    if (!storageKey.current) setUser(null);
+                    setStorageError('서재를 열지 못했습니다. 기존 저장 데이터는 덮어쓰지 않습니다.');
+                    return false;
+                }
+            }, [flushBooks]);
+            useEffect(() => { switchLibrary(user); }, []);
 
             // 레거시 Drive 토큰 보안 정리 (localStorage에 보관하지 않음)
             useEffect(() => {
@@ -6567,6 +6735,9 @@
                 const wasPending = sessionStorage.getItem('sagak_login_pending');
                 if (wasPending && !user) {
                     sessionStorage.removeItem('sagak_login_pending');
+                    const epoch = accountEpoch.current;
+                    let interval;
+                    let cancelled = false;
                     const tryAutoLogin = async () => {
                         const waitForGoogleAPI = () => new Promise((resolve) => {
                             if (window.google && window.google.accounts && window.google.accounts.oauth2) {
@@ -6574,7 +6745,7 @@
                                 return;
                             }
                             let attempts = 0;
-                            const interval = setInterval(() => {
+                            interval = setInterval(() => {
                                 attempts++;
                                 if (window.google && window.google.accounts && window.google.accounts.oauth2) {
                                     clearInterval(interval);
@@ -6586,21 +6757,23 @@
                             }, 200);
                         });
                         await waitForGoogleAPI();
+                        if (cancelled || epoch !== accountEpoch.current) return;
                         try {
                             const token = await window.GoogleDriveAPI.requestAccessToken(false);
                             let userInfo = { name: 'Google 계정', email: '', picture: '' };
                             try {
                                 const profile = await window.GoogleDriveAPI.fetchProfile(token);
                                 userInfo = { name: profile.name || 'Google 계정', email: profile.email || '', picture: profile.picture || '' };
-                            } catch (e) {}
+                            } catch {}
+                            if (cancelled || epoch !== accountEpoch.current || !userInfo.email || !switchLibrary(userInfo)) return;
                             localStorage.removeItem('sagak_guest');
-                            setUser(userInfo);
                             localStorage.setItem('sagak_google_user', JSON.stringify(userInfo));
                         } catch (e) {
                             console.warn('자동 재인증 실패:', e);
                         }
                     };
                     tryAutoLogin();
+                    return () => { cancelled = true; clearInterval(interval); };
                 }
             }, []);
 
@@ -6635,36 +6808,17 @@
                 };
             }, [user]);
 
-            // 로컬 자동 저장 (디바운스 처리)
             useEffect(() => {
-                if (!isLoaded) return;
-                if (isInitialRender.current) {
-                    isInitialRender.current = false;
-                    return;
-                }
-                
-                if (saveTimerRef.current) {
-                    clearTimeout(saveTimerRef.current);
-                }
-                
-                saveTimerRef.current = setTimeout(() => {
-                    localStorage.setItem('sagak_library', JSON.stringify(books));
-                    setIsDirty(false);
-                }, 1000);
-                
+                if (books === savedBooks.current || !storageKey.current) return;
                 setIsDirty(true);
-                
-                return () => {
-                    if (saveTimerRef.current) {
-                        clearTimeout(saveTimerRef.current);
-                    }
-                };
-            }, [books, isLoaded]);
+                saveTimerRef.current = setTimeout(flushBooks, 1000);
+                return () => clearTimeout(saveTimerRef.current);
+            }, [books, flushBooks]);
 
             // 브라우저 종료 시 경고
             useEffect(() => {
                 const handleBeforeUnload = (e) => {
-                    if (isDirty) {
+                    if (isDirty && !flushBooks()) {
                         e.preventDefault();
                         e.returnValue = '';
                     }
@@ -6673,45 +6827,31 @@
                 return () => window.removeEventListener('beforeunload', handleBeforeUnload);
             }, [isDirty]);
 
-            // 상태 저장 로직 추가
             useEffect(() => {
-                if (currentBookId) {
-                    localStorage.setItem('sagak_last_book_id', currentBookId);
-                } else {
-                    localStorage.removeItem('sagak_last_book_id');
-                }
-            }, [currentBookId]);
-
-            useEffect(() => {
-                if (isDarkMode) { document.documentElement.classList.add('dark'); localStorage.setItem('theme', 'dark'); }
-                else { document.documentElement.classList.remove('dark'); localStorage.setItem('theme', 'light'); }
+                if (isDarkMode) { document.documentElement.classList.add('dark'); savePreference('theme', 'dark'); }
+                else { document.documentElement.classList.remove('dark'); savePreference('theme', 'light'); }
             }, [isDarkMode]);
 
             // 설정값들 저장
             useEffect(() => {
-                localStorage.setItem('sagak_focus_pos', focusPosition);
-                localStorage.setItem('sagak_default_goal', defaultTargetCount);
-                localStorage.setItem('sagak_editor_width', editorWidth);
-                localStorage.setItem('sagak_editor_fontsize', editorFontSize);
-                localStorage.setItem('sagak_show_doc_wordcount', showDocWordCount);
-                localStorage.setItem('sagak_enable_history', enableHistory);
-                localStorage.setItem('sagak_cloud_autosave_interval', cloudAutoSaveInterval);
-                localStorage.setItem('sagak_nickname', nickname);
-            }, [focusPosition, defaultTargetCount, editorWidth, editorFontSize, showDocWordCount, enableHistory, cloudAutoSaveInterval, nickname]);
+                savePreference('sagak_focus_pos', focusPosition);
+                savePreference('sagak_default_goal', defaultTargetCount);
+                savePreference('sagak_editor_width', editorWidth);
+                savePreference('sagak_editor_fontsize', editorFontSize);
+                savePreference('sagak_show_doc_wordcount', showDocWordCount);
+                savePreference('sagak_enable_history', enableHistory);
+                savePreference('sagak_nickname', nickname);
+            }, [focusPosition, defaultTargetCount, editorWidth, editorFontSize, showDocWordCount, enableHistory, nickname]);
 
-            // 브라우저 백그라운드 전환 시 즉시 저장 (모바일 대응)
             useEffect(() => {
-                const handleVisibilityChange = () => {
-                    if (document.visibilityState === 'hidden') {
-                        localStorage.setItem('sagak_library', JSON.stringify(books));
-                        if (currentBookId) {
-                            localStorage.setItem('sagak_last_book_id', currentBookId);
-                        }
-                    }
+                const onHide = () => { if (document.hidden) flushBooks(); };
+                document.addEventListener('visibilitychange', onHide);
+                window.addEventListener('pagehide', flushBooks);
+                return () => {
+                    document.removeEventListener('visibilitychange', onHide);
+                    window.removeEventListener('pagehide', flushBooks);
                 };
-                document.addEventListener('visibilitychange', handleVisibilityChange);
-                return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-            }, [books, currentBookId]);
+            }, [flushBooks]);
 
             const toggleDarkMode = () => setIsDarkMode(prev => !prev);
 
@@ -6720,20 +6860,15 @@
                 const fonts = ['font-maruburi', 'font-Ridibatang', 'font-Galmuri14', 'font-dunggeunmo', 'font-joseon100', 'font-pretendard'];
                 document.body.classList.remove(...fonts);
                 document.body.classList.add(`font-${fontMode}`);
-                localStorage.setItem('sagak_font', fontMode);
+                savePreference('sagak_font', fontMode);
             }, [fontMode]);
 
-            const toggleFont = () => {
-                const modes = ['maruburi', 'Ridibatang', 'Galmuri14', 'dunggeunmo', 'joseon100', 'pretendard'];
-                const nextIndex = (modes.indexOf(fontMode) + 1) % modes.length;
-                const nextFont = modes[nextIndex];
-                setFontMode(nextFont);
-                showToast(`폰트 변경: ${FONT_DISPLAY_NAMES[nextFont]}`);
-            };
-
+            const toastTimer = useRef(null);
+            useEffect(() => () => clearTimeout(toastTimer.current), []);
             const showToast = useCallback((message, type = 'success') => {
                 setToast({ message, type });
-                setTimeout(() => setToast(null), 2000);
+                clearTimeout(toastTimer.current);
+                toastTimer.current = setTimeout(() => setToast(null), 3000);
             }, []);
 
             const DRIVE_BACKUP_FILENAME = 'sagak_studio_library.json';
@@ -6749,8 +6884,9 @@
                     } catch (profileErr) {
                         console.warn('프로필 정보를 가져오지 못했습니다.', profileErr);
                     }
+                    if (!userInfo.email || !switchLibrary(userInfo)) throw new Error("계정 또는 서재를 확인하지 못했습니다.");
+                    const epoch = accountEpoch.current;
                     localStorage.removeItem('sagak_guest');
-                    setUser(userInfo);
                     setAuthNotice(null);
                     localStorage.setItem('sagak_google_user', JSON.stringify(userInfo));
                     sessionStorage.removeItem('sagak_login_pending');
@@ -6760,9 +6896,12 @@
                     try {
                         const existing = await window.GoogleDriveAPI.findFile(token, DRIVE_BACKUP_FILENAME);
                         if (existing && existing.length) {
-                            const data = await window.GoogleDriveAPI.downloadFile(token, existing[0].id);
+                            const raw = await window.GoogleDriveAPI.downloadFile(token, existing[0].id);
+                            if (epoch !== accountEpoch.current) return;
+                            const data = await readDriveBackup(raw);
+                            if (epoch !== accountEpoch.current) return;
                             if (data) {
-                                const bookData = data && data.meta ? data.books : data;
+                                const bookData = validateAndSanitizeImportData(data && data.meta ? data.books : data);
                                 if (Array.isArray(bookData) && bookData.length > 0) {
                                     setBooks(prevBooks => {
                                         if (prevBooks.length > 0) {
@@ -6773,14 +6912,13 @@
                                             if (data && data.meta) {
                                                 if (data.meta.nickname) setNickname(data.meta.nickname);
                                                 if (data.meta.isDarkMode !== undefined) setIsDarkMode(data.meta.isDarkMode);
-                                                if (data.meta.fontMode) setFontMode(data.meta.fontMode);
+                                                if (Object.hasOwn(FONT_DISPLAY_NAMES, data.meta.fontMode)) setFontMode(data.meta.fontMode);
                                                 if (data.meta.focusPosition !== undefined) setFocusPosition(data.meta.focusPosition);
                                                 if (data.meta.defaultTargetCount) setDefaultTargetCount(data.meta.defaultTargetCount);
                                                 if (data.meta.editorWidth) setEditorWidth(data.meta.editorWidth);
                                                 if (data.meta.editorFontSize) setEditorFontSize(data.meta.editorFontSize);
                                                 if (data.meta.showDocWordCount !== undefined) setShowDocWordCount(data.meta.showDocWordCount);
                                                 if (data.meta.enableHistory !== undefined) setEnableHistory(data.meta.enableHistory);
-                                                if (data.meta.cloudAutoSaveInterval) setCloudAutoSaveInterval(data.meta.cloudAutoSaveInterval);
                                             }
                                             showToast('클라우드 데이터를 불러왔습니다.');
                                             return bookData;
@@ -6790,7 +6928,7 @@
                             }
                         }
                     } catch (cloudErr) {
-                        console.warn('클라우드 데이터 불러오기 실패:', cloudErr);
+                        showToast(cloudErr.message || '클라우드 데이터를 불러오지 못했습니다.', 'error');
                     }
                 } catch (e) {
                     console.error(e);
@@ -6800,8 +6938,8 @@
             }, [showToast]);
 
             const handleLogout = useCallback(() => {
+                if (!switchLibrary(null)) return;
                 window.GoogleDriveAPI.revoke();
-                setUser(null);
                 setAuthNotice(null);
                 setIsReauthing(false);
                 authRetryRef.current = null;
@@ -6810,7 +6948,7 @@
                 try {
                     sessionStorage.removeItem('sagak_drive_token');
                     sessionStorage.removeItem('sagak_drive_token_expiry');
-                } catch (e) {}
+                } catch {}
                 showToast('로그아웃되었습니다.');
             }, [showToast]);
 
@@ -6820,14 +6958,18 @@
                 setIsReauthing(true);
                 try {
                     const token = await window.GoogleDriveAPI.requestAccessToken(true);
-                    let userInfo = user || { name: 'Google 계정', email: '', picture: '' };
+                    let userInfo = { name: 'Google 계정', email: '', picture: '' };
                     try {
                         const profile = await window.GoogleDriveAPI.fetchProfile(token);
                         userInfo = { name: profile.name || 'Google 계정', email: profile.email || '', picture: profile.picture || '' };
                     } catch (profileErr) {
                         console.warn('프로필 정보를 가져오지 못했습니다.', profileErr);
                     }
-                    localStorage.removeItem('sagak_guest');
+                    if (!userInfo.email || userInfo.email !== user?.email) {
+                        window.GoogleDriveAPI.revoke();
+                        authRetryRef.current = null;
+                        throw new Error('기존 계정으로 다시 로그인해주세요.');
+                    }
                     setUser(userInfo);
                     localStorage.setItem('sagak_google_user', JSON.stringify(userInfo));
                     setAuthNotice(null);
@@ -6836,7 +6978,7 @@
                     // 만료 직전에 실패했던 작업이 있으면 이어서 재시도
                     const retry = authRetryRef.current;
                     authRetryRef.current = null;
-                    if (retry) setTimeout(() => retry(), 300);
+                    if (retry) retry();
                 } catch (e) {
                     console.error(e);
                     showToast(e.message || '다시 로그인하지 못했습니다.', 'error');
@@ -6846,9 +6988,13 @@
             }, [isReauthing, user, showToast]);
 
             const handleCloudUpload = useCallback(async () => {
-                if (!user) { showToast('먼저 Google 계정에 연결해주세요.', 'error'); return; }
+                if (!user?.email) { showToast('먼저 Google 계정에 연결해주세요.', 'error'); return; }
                 try {
+                    const epoch = accountEpoch.current;
                     const token = await window.GoogleDriveAPI.ensureAccessToken();
+                    const profile = await window.GoogleDriveAPI.fetchProfile(token);
+                    if (!profile.email || profile.email !== user.email || epoch !== accountEpoch.current)
+                        throw new Error('서재와 Google 계정이 일치하지 않습니다.');
                     const existing = await window.GoogleDriveAPI.findFile(token, DRIVE_BACKUP_FILENAME);
                     const payload = {
                         books,
@@ -6862,10 +7008,14 @@
                             editorFontSize,
                             showDocWordCount,
                             enableHistory,
-                            cloudAutoSaveInterval
                         }
                     };
-                    await window.GoogleDriveAPI.uploadJson(token, DRIVE_BACKUP_FILENAME, payload, existing[0] && existing[0].id);
+                    if (epoch !== accountEpoch.current) return;
+                    const password = await drivePassword(true);
+                    if (!password || epoch !== accountEpoch.current) return;
+                    const content = await window.SagakCrypto.encrypt(JSON.stringify(payload), password);
+                    if (epoch !== accountEpoch.current) return;
+                    await window.GoogleDriveAPI.uploadJson(token, DRIVE_BACKUP_FILENAME, { format: 'summer-sgk2', content }, existing[0] && existing[0].id);
                     setAuthNotice(null);
                     showToast('Google 드라이브에 백업되었습니다.');
                 } catch (e) {
@@ -6878,24 +7028,31 @@
                     }
                     showToast(e.message || '드라이브 백업에 실패했습니다.', 'error');
                 }
-            }, [user, books, showToast, nickname, isDarkMode, fontMode, focusPosition, defaultTargetCount, editorWidth, editorFontSize, showDocWordCount, enableHistory, cloudAutoSaveInterval]);
+            }, [user, books, showToast, nickname, isDarkMode, fontMode, focusPosition, defaultTargetCount, editorWidth, editorFontSize, showDocWordCount, enableHistory]);
 
             // 재로그인 후 이어서 실행할 수 있도록 최신 핸들러 참조 유지
             useEffect(() => { cloudUploadRef.current = handleCloudUpload; }, [handleCloudUpload]);
 
             const handleCloudDownload = useCallback(async () => {
-                if (!user) { showToast('먼저 Google 계정에 연결해주세요.', 'error'); return null; }
+                if (!user?.email) { showToast('먼저 Google 계정에 연결해주세요.', 'error'); return null; }
                 try {
+                    const epoch = accountEpoch.current;
                     const token = await window.GoogleDriveAPI.ensureAccessToken();
+                    const profile = await window.GoogleDriveAPI.fetchProfile(token);
+                    if (!profile.email || profile.email !== user.email || epoch !== accountEpoch.current)
+                        throw new Error('서재와 Google 계정이 일치하지 않습니다.');
                     const existing = await window.GoogleDriveAPI.findFile(token, DRIVE_BACKUP_FILENAME);
                     if (!existing.length) { showToast('드라이브에 저장된 백업이 없습니다.', 'error'); return null; }
-                    const data = await window.GoogleDriveAPI.downloadFile(token, existing[0].id);
+                    const raw = await window.GoogleDriveAPI.downloadFile(token, existing[0].id);
+                    if (epoch !== accountEpoch.current) return null;
+                    const data = await readDriveBackup(raw);
+                    if (!data || epoch !== accountEpoch.current) return null;
                     // meta가 포함된 새로운 형식 지원
-                    const bookData = data && data.meta ? data.books : data;
+                    const bookData = validateAndSanitizeImportData(data && data.meta ? data.books : data);
                     if (!Array.isArray(bookData)) { showToast('백업 파일 형식이 올바르지 않습니다.', 'error'); return null; }
                     if (data && data.meta) {
                         if (data.meta.isDarkMode !== undefined) setIsDarkMode(data.meta.isDarkMode);
-                        if (data.meta.fontMode) setFontMode(data.meta.fontMode);
+                        if (Object.hasOwn(FONT_DISPLAY_NAMES, data.meta.fontMode)) setFontMode(data.meta.fontMode);
                         if (data.meta.nickname) setNickname(data.meta.nickname);
                         if (data.meta.focusPosition !== undefined) setFocusPosition(data.meta.focusPosition);
                         if (data.meta.defaultTargetCount) setDefaultTargetCount(data.meta.defaultTargetCount);
@@ -6903,7 +7060,6 @@
                         if (data.meta.editorFontSize) setEditorFontSize(data.meta.editorFontSize);
                         if (data.meta.showDocWordCount !== undefined) setShowDocWordCount(data.meta.showDocWordCount);
                         if (data.meta.enableHistory !== undefined) setEnableHistory(data.meta.enableHistory);
-                        if (data.meta.cloudAutoSaveInterval) setCloudAutoSaveInterval(data.meta.cloudAutoSaveInterval);
                     }
                     return bookData;
                 } catch (e) {
@@ -6933,6 +7089,9 @@
 
             return (
                 <div className={`w-full font-pretendard antialiased text-slate-800 flex flex-col ${isDarkMode ? 'dark' : ''} ${fontMode}`} style={{ height: '100%' }}>
+                    {storageError && <div role="alert" className="fixed top-0 inset-x-0 z-[10000] bg-red-800 text-white p-3 text-center">{storageError}
+                        {isDirty && <button type="button" className="ml-3 underline" onClick={flushBooks}>다시 저장</button>}
+                    </div>}
                     <AnimatePresence> {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />} </AnimatePresence>
                     <AnimatePresence>
                         {authNotice && user && !user.isGuest && (
@@ -6983,7 +7142,6 @@
                             toggleDarkMode={toggleDarkMode}
                             setIsDarkMode={setIsDarkMode}
                             fontMode={fontMode}
-                            toggleFont={toggleFont}
                             setFontMode={setFontMode}
                             focusPosition={focusPosition}
                             setFocusPosition={setFocusPosition}
@@ -6997,8 +7155,6 @@
                             setShowDocWordCount={setShowDocWordCount}
                             enableHistory={enableHistory}
                             setEnableHistory={setEnableHistory}
-                            cloudAutoSaveInterval={cloudAutoSaveInterval}
-                            setCloudAutoSaveInterval={setCloudAutoSaveInterval}
                             nickname={nickname}
                             setNickname={setNickname}
                             cloudImportData={cloudImportData}
@@ -7016,7 +7172,6 @@
                             isDarkMode={isDarkMode}
                             toggleDarkMode={toggleDarkMode}
                             fontMode={fontMode}
-                            toggleFont={toggleFont}
                             setFontMode={setFontMode}
                             focusPosition={focusPosition}
                             setFocusPosition={setFocusPosition}
@@ -7030,8 +7185,6 @@
                             setShowDocWordCount={setShowDocWordCount}
                             enableHistory={enableHistory}
                             setEnableHistory={setEnableHistory}
-                            cloudAutoSaveInterval={cloudAutoSaveInterval}
-                            setCloudAutoSaveInterval={setCloudAutoSaveInterval}
                             nickname={nickname}
                             setNickname={setNickname}
                         />
@@ -7068,7 +7221,6 @@
                             toggleDarkMode={toggleDarkMode}
                             setIsDarkMode={setIsDarkMode}
                             fontMode={fontMode}
-                            toggleFont={toggleFont}
                             setFontMode={setFontMode}
                             focusPosition={focusPosition}
                             setFocusPosition={setFocusPosition}
@@ -7082,8 +7234,6 @@
                             setShowDocWordCount={setShowDocWordCount}
                             enableHistory={enableHistory}
                             setEnableHistory={setEnableHistory}
-                            cloudAutoSaveInterval={cloudAutoSaveInterval}
-                            setCloudAutoSaveInterval={setCloudAutoSaveInterval}
                             nickname={nickname}
                             setNickname={setNickname}
                             cloudImportData={cloudImportData}

@@ -14,7 +14,7 @@
             const notifyAuthExpired = () => {
                 try {
                     window.dispatchEvent(new CustomEvent('sagak:auth-expired'));
-                } catch (e) {}
+                } catch {}
             };
 
             const clearToken = () => {
@@ -24,7 +24,7 @@
                 try {
                     sessionStorage.removeItem(TOKEN_KEY);
                     sessionStorage.removeItem(EXPIRY_KEY);
-                } catch (e) {}
+                } catch {}
             };
 
             const api = {
@@ -58,7 +58,7 @@
                                     try {
                                         sessionStorage.setItem(TOKEN_KEY, api.accessToken);
                                         sessionStorage.setItem(EXPIRY_KEY, api.tokenExpiresAt.toString());
-                                    } catch (e) {}
+                                    } catch {}
                                     api.scheduleRefresh();
                                     resolve(api.accessToken);
                                 },
@@ -106,7 +106,7 @@
                     try {
                         await api.requestAccessToken(false);
                         return true;
-                    } catch (e) {
+                    } catch {
                         clearToken();
                         notifyAuthExpired();
                         return false;
@@ -120,7 +120,7 @@
                     api._refreshTimer = setTimeout(async () => {
                         try {
                             await api.requestAccessToken(false);
-                        } catch (e) {
+                        } catch {
                             // 자동 팝업은 차단되므로 시도하지 않고 UI에 알린다.
                             clearToken();
                             notifyAuthExpired();
@@ -139,12 +139,12 @@
                 async _checkResponse(res, fallbackMessage) {
                     if (res.ok) return res;
                     let text = '';
-                    try { text = await res.text(); } catch (e) {}
+                    try { text = await res.text(); } catch {}
                     let detail = '';
                     try {
                         const parsed = JSON.parse(text);
                         detail = (parsed && parsed.error && parsed.error.message) || '';
-                    } catch (e) {
+                    } catch {
                         detail = text;
                     }
                     const isAuthFailure = res.status === 401 ||

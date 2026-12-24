@@ -69,7 +69,7 @@ window.SagakCrypto = {
                         );
                         return new TextDecoder().decode(decryptedBuffer);
                     }
-                } catch (e) {
+                } catch {
                     if (this._isGcmFormat(payloadBase64)) return '';
                 }
 
@@ -94,7 +94,7 @@ window.SagakCrypto = {
                         padding: CryptoJS.pad.Pkcs7
                     });
                     return decrypted.toString(CryptoJS.enc.Utf8);
-                } catch (e) {
+                } catch {
                     return '';
                 }
             },
@@ -102,7 +102,7 @@ window.SagakCrypto = {
             _isGcmFormat(payload) {
                 try {
                     return atob(payload.trim().slice(0, 8)).startsWith('SGK2');
-                } catch (e) {
+                } catch {
                     return false;
                 }
             },
@@ -112,13 +112,13 @@ window.SagakCrypto = {
                 try {
                     const text = await this.decrypt(payload, password);
                     if (text) return text;
-                } catch (e) { /* 구버전 방식 재시도 */ }
+                } catch { /* 구버전 방식 재시도 */ }
 
                 try {
                     const bytes = CryptoJS.AES.decrypt(payload, password);
                     const result = bytes.toString(CryptoJS.enc.Utf8);
                     if (result) return result;
-                } catch (e) {}
+                } catch {}
 
                 return '';
             }
